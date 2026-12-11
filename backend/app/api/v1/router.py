@@ -5,7 +5,7 @@ from app.database.session import get_db
 from app.schemas.projects import ProjectCreate, ProjectRead
 from app.schemas.budget import ProviderLimitCreate, ReservationCreate, ReconcileRequest, BudgetPolicyUpdate, LocalGenerateRequest, PaidGenerateRequest
 from app.services.projects.service import create_project, list_projects, get_project, ProjectError
-from app.services.git.service import git_status, GitError
+from app.services.git.service import git_status, git_remote_metadata, GitError
 from app.models.ai_usage import ProviderLimit
 from app.ai.providers.ollama import OllamaProvider
 from app.ai.providers.openai_compatible import OpenAICompatibleProvider
@@ -61,6 +61,14 @@ def project_git_status(project_id: str, db: Session = Depends(get_db)):
         return git_status(item.path)
     except GitError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/remote")
+def project_remote(project_id: str, db: Session = Depends(get_db)):
+    item = get_project(db, project_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return git_remote_metadata(item.path)
 
 
 @router.post("/providers/limits", status_code=201)

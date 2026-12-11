@@ -12,8 +12,31 @@ type Project = { id: string; name: string; path: string };
 type Budget = { provider: string; unit: string; cap_units: number; used_units: number; reserved_units: number; available_units: number; usage_percent_of_provider_allowance: number; cap_percentage?: number };
 type ViewId = 'dashboard' | 'projects' | 'jira' | 'implementation' | 'reviews' | 'database' | 'testing' | 'budget' | 'settings';
 type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null };
+type ProjectGroup = { folder: string; projects: Project[] };
+type RemoteMetadata = { provider_type: 'github' | 'gitlab' | null; repository: string | null };
+type IntegrationHealth = { configured: boolean; base_url?: string };
 type ActionPhase = 'running' | 'succeeded' | 'failed';
 type ActionEvent = { id: string; action: string; context: string; phase: ActionPhase; startedAt: number; finishedAt?: number; summary?: string };
+
+function folderLabel(path: string) {
+  const segments = path.split('/').filter(Boolean);
+  const rootIndex = segments.lastIndexOf('Projects-Official');
+  const folder = segments.slice(rootIndex >= 0 ? rootIndex + 1 : Math.max(0, segments.length - 3), -1);
+  return folder.length ? folder.join(' / ') : 'Repository root';
+}
+
+function groupProjects(projects: Project[]): ProjectGroup[] {
+  const folders = new Map<string, Project[]>();
+  for (const project of projects) {
+    const folder = folderLabel(project.path);
+    const entries = folders.get(folder) ?? [];
+    entries.push(project);
+    folders.set(folder, entries);
+  }
+  return [...folders.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([folder, entries]) => ({ folder, projects: [...entries].sort((left, right) => left.name.localeCompare(right.name)) }));
+}
 
 const NAV_ITEMS: Array<{ id: ViewId; label: string; Icon: typeof LayoutDashboard; badge?: string }> = [
   { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
@@ -55,6 +78,8 @@ export default function App() {
   const [mrProvider, setMrProvider] = useState<'github' | 'gitlab'>('github');
   const [mrRepository, setMrRepository] = useState('');
   const [mrNumber, setMrNumber] = useState('');
+  const [reviewHealth, setReviewHealth] = useState<IntegrationHealth | null>(null);
+  const [reviewProjectHint, setReviewProjectHint] = useState('');
   const [databasePath, setDatabasePath] = useState('');
   const [databaseQuestion, setDatabaseQuestion] = useState('');
   const [engineeringOutput, setEngineeringOutput] = useState('');
@@ -76,6 +101,8 @@ export default function App() {
     const start = (projectPage - 1) * PROJECT_PAGE_SIZE;
     return matchingProjects.slice(start, start + PROJECT_PAGE_SIZE);
   }, [matchingProjects, projectPage]);
+  const matchingProjectGroups = useMemo(() => groupProjects(matchingProjects), [matchingProjects]);
+  const visibleProjectGroups = useMemo(() => groupProjects(visibleProjects), [visibleProjects]);
 
   function beginAction(action: string, context: string) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -134,6 +161,56 @@ export default function App() {
     }
   }
 
+  async function refreshReviewHealth(provider: 'github' | 'gitlab' = mrProvider) {
+    try {
+      const response = await fetch(`${API}/api/v1/integrations/${provider}/health`);
+      const data = await response.json() as IntegrationHealth;
+      if (!response.ok) throw new Error('Integration health check failed');
+      setReviewHealth(data);
+    } catch {
+      setReviewHealth(null);
+    }
+  }
+
+  async function selectProjectForWorkflow(projectId: string) {
+    setSelectedProject(projectId);
+    if (activeView !== 'reviews' || !projectId) return;
+    setReviewProjectHint('Reading the selected repository origin…');
+    try {
+      const response = await fetch(`${API}/api/v1/projects/${projectId}/remote`);
+      const remote = await response.json() as RemoteMetadata;
+      if (!response.ok) throw new Error('Unable to read repository origin');
+      if (remote.provider_type && remote.repository) {
+        setMrProvider(remote.provider_type);
+        setMrRepository(remote.repository);
+        setReviewProjectHint(`Prefilled ${remote.provider_type === 'github' ? 'GitHub' : 'GitLab'} repository from the selected project origin.`);
+        void refreshReviewHealth(remote.provider_type);
+      } else {
+        setReviewProjectHint('No supported GitHub or GitLab origin was found. Enter the review repository manually.');
+      }
+    } catch {
+      setReviewProjectHint('Could not read the selected repository origin. Enter the review repository manually.');
+    }
+  }
+
+  function changeReviewProvider(provider: 'github' | 'gitlab') {
+    setMrProvider(provider);
+    setReviewProjectHint('Choose a matching repository path or select a local project to prefill its origin.');
+    void refreshReviewHealth(provider);
+  }
+
+  function reviewRepositoryIssue() {
+    const value = mrRepository.trim().toLowerCase();
+    if (!value) return '';
+    if (mrProvider === 'github' && (value.includes('gitlab') || value.startsWith('git@') && !value.includes('github.com'))) {
+      return 'This looks like a GitLab repository. Select GitLab MR before reviewing it.';
+    }
+    if (mrProvider === 'gitlab' && (value.includes('github.com') || value.startsWith('git@github.com:'))) {
+      return 'This looks like a GitHub repository. Select GitHub PR before reviewing it.';
+    }
+    return '';
+  }
+
   function selectView(view: ViewId) {
     setActiveView(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -141,7 +218,9 @@ export default function App() {
 
   useEffect(() => { void refresh(); }, []);
   useEffect(() => { if (activeView === 'jira') void refreshJiraHealth(); }, [activeView]);
+  useEffect(() => { if (activeView === 'reviews') void refreshReviewHealth(); }, [activeView]);
   useEffect(() => { setProjectPage(1); }, [projectSearch]);
+  useEffect(() => { if (selectedProject && !matchingProjects.some((project) => project.id === selectedProject)) setSelectedProject(''); }, [matchingProjects, selectedProject]);
   useEffect(() => { setProjectPage((current) => Math.min(current, totalPages)); }, [totalPages]);
 
   async function addProject(event: React.FormEvent) {
@@ -282,8 +361,8 @@ export default function App() {
   }
 
   const providerSelector = <div className="provider-form compact-form">
-    <label>Search registered repositories<span className="search-control"><Search size={15}/><input type="search" value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="Search by name or path" aria-label="Search registered repositories"/>{projectSearch && <button type="button" className="clear-search" onClick={() => setProjectSearch('')} aria-label="Clear repository search"><X size={14}/></button>}</span></label>
-    <label>Target repository<select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}><option value="">Select registered repository</option>{matchingProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+    <label>Search registered repositories<span className="search-control"><Search size={15}/><input type="search" value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="Search a folder or repository name" aria-label="Search registered repositories"/>{projectSearch && <button type="button" className="clear-search" onClick={() => setProjectSearch('')} aria-label="Clear repository search"><X size={14}/></button>}</span></label>
+    <label>Target repository<select value={selectedProject} onChange={(event) => void selectProjectForWorkflow(event.target.value)}><option value="">Select registered repository</option>{matchingProjectGroups.map((group) => <optgroup key={group.folder} label={group.folder}>{group.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</optgroup>)}</select></label>
     <label>AI execution provider<select value={aiProvider} onChange={(event) => setAiProvider(event.target.value as 'local' | 'codex' | 'cursor')}><option value="local">Local Ollama</option><option value="codex">Codex CLI login</option><option value="cursor">Cursor Agent CLI login</option></select></label>
   </div>;
 
@@ -297,7 +376,7 @@ export default function App() {
       <section className="panel"><div className="panel-heading"><div><h3>Registered repositories</h3><p>{projects.length} repositories. {matchingProjects.length === projects.length ? 'Showing all registered repositories.' : `${matchingProjects.length} match the current search.`}</p></div></div>
         <div className="search-bar"><Search size={17}/><input type="search" value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="Search repositories by name or path" aria-label="Search repositories"/>{projectSearch && <button type="button" className="clear-search" onClick={() => setProjectSearch('')} aria-label="Clear repository search"><X size={15}/></button>}</div>
         <p className="pagination-summary">Showing {visibleProjects.length ? (projectPage - 1) * PROJECT_PAGE_SIZE + 1 : 0}–{Math.min(projectPage * PROJECT_PAGE_SIZE, matchingProjects.length)} of {matchingProjects.length} matching repositories.</p>
-        <div className="project-list">{projects.length === 0 ? <div className="empty"><FolderGit2 size={28}/><strong>No repositories yet</strong><span>Register a local Git repository above.</span></div> : matchingProjects.length === 0 ? <div className="empty"><Search size={28}/><strong>No repositories match this search</strong><span>Try a service name, country, or part of a repository path.</span></div> : visibleProjects.map((project) => <div className="project-row" key={project.id}><div className="repo-icon"><GitBranch size={18}/></div><div className="repo-info"><strong>{project.name}</strong><small>{project.path}</small></div><span className="tag">Registered</span></div>)}</div>
+        <div className="project-list">{projects.length === 0 ? <div className="empty"><FolderGit2 size={28}/><strong>No repositories yet</strong><span>Register a local Git repository above.</span></div> : matchingProjects.length === 0 ? <div className="empty"><Search size={28}/><strong>No repositories match this search</strong><span>Try a service name, country, or part of a repository path.</span></div> : visibleProjectGroups.map((group) => <section className="folder-group" key={group.folder}><div className="folder-heading"><FolderGit2 size={16}/><span>{group.folder}</span><small>{group.projects.length} {group.projects.length === 1 ? 'repository' : 'repositories'}</small></div>{group.projects.map((project) => <div className="project-row" key={project.id}><div className="repo-icon"><GitBranch size={18}/></div><div className="repo-info"><strong>{project.name}</strong><small>{project.path}</small></div><span className="tag">Registered</span></div>)}</section>)}</div>
         {matchingProjects.length > PROJECT_PAGE_SIZE && <div className="pagination"><button className="secondary" disabled={projectPage === 1} onClick={() => setProjectPage((page) => Math.max(1, page - 1))}><ChevronLeft size={15}/> Previous</button><span aria-label={`Page ${projectPage} of ${totalPages}`}>Page {projectPage} of {totalPages}</span><button className="secondary" disabled={projectPage === totalPages} onClick={() => setProjectPage((page) => Math.min(totalPages, page + 1))}>Next <ChevronRight size={15}/></button></div>}
       </section>
     </section>;
@@ -313,8 +392,10 @@ export default function App() {
   }
 
   function renderReviews() {
-    return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Code Review & MRs</h2><p>Retrieve a pull request or merge request and generate a read-only review.</p></div><GitPullRequest size={20}/></div>{providerSelector}
-      <div className="provider-form"><label>Repository type<select value={mrProvider} onChange={(event) => setMrProvider(event.target.value as 'github' | 'gitlab')}><option value="github">GitHub PR</option><option value="gitlab">GitLab MR</option></select></label><label>Repository<input value={mrRepository} onChange={(event) => setMrRepository(event.target.value)} placeholder="owner/repo or GitLab project path"/></label><label>PR / MR number<input value={mrNumber} onChange={(event) => setMrNumber(event.target.value)} type="number" min="1"/></label><button className="secondary" disabled={engineeringBusy || !mrRepository.trim() || !mrNumber} onClick={() => void runEngineering('/integrations/merge-requests/review', { provider_type: mrProvider, repository: mrRepository, number: Number(mrNumber), provider: aiProvider, task_id: `${mrProvider}-${mrNumber}` }, 'Reviewing merge request')}>Review changes</button></div>{output}
+    const repositoryIssue = reviewRepositoryIssue();
+    return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Code Review & MRs</h2><p>Select a registered project to prefill its supported Git remote, or enter a canonical repository path.</p></div><GitPullRequest size={20}/></div>{providerSelector}
+      <div className="review-status"><strong>{mrProvider === 'github' ? 'GitHub PR' : 'GitLab MR'} integration</strong><span className={reviewHealth?.configured ? 'configured' : 'unconfigured'}>{reviewHealth?.configured ? 'Configured' : `Set DEVORBIT_${mrProvider === 'github' ? 'GITHUB_TOKEN' : 'GITLAB_TOKEN'} to enable remote review`}</span></div>
+      <div className="provider-form"><label>Repository type<select value={mrProvider} onChange={(event) => changeReviewProvider(event.target.value as 'github' | 'gitlab')}><option value="github">GitHub PR</option><option value="gitlab">GitLab MR</option></select></label><label>Repository<input value={mrRepository} onChange={(event) => setMrRepository(event.target.value)} placeholder={mrProvider === 'github' ? 'owner/repository or https://github.com/owner/repository' : 'group/project or your configured GitLab URL'}/></label><label>PR / MR number<input value={mrNumber} onChange={(event) => setMrNumber(event.target.value)} type="number" min="1"/></label>{reviewProjectHint && <p className="review-hint">{reviewProjectHint}</p>}{repositoryIssue && <p className="review-error">{repositoryIssue}</p>}<button className="secondary" disabled={engineeringBusy || !mrRepository.trim() || !mrNumber || Boolean(repositoryIssue)} onClick={() => void runEngineering('/integrations/merge-requests/review', { provider_type: mrProvider, repository: mrRepository, number: Number(mrNumber), provider: aiProvider, task_id: `${mrProvider}-${mrNumber}` }, 'Reviewing merge request')}>Review changes</button></div>{output}
     </section></section>;
   }
 
