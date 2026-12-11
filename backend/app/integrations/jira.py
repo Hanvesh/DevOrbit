@@ -1,0 +1,36 @@
+import httpx
+from app.core.config import settings
+
+
+class IntegrationError(RuntimeError):
+    pass
+
+
+class JiraClient:
+    def __init__(self, base_url=None, email=None, token=None, transport=None):
+        self.base_url = (base_url or settings.jira_base_url).rstrip("/")
+        self.email = email or settings.jira_email
+        self.token = token or settings.jira_api_token
+        self.transport = transport
+
+    @property
+    def configured(self):
+        return bool(self.base_url and self.email and self.token)
+
+    async def get_issue(self, issue_key: str):
+        if not self.configured:
+            raise IntegrationError("Configure DEVORBIT_JIRA_BASE_URL, DEVORBIT_JIRA_EMAIL and DEVORBIT_JIRA_API_TOKEN")
+        if not issue_key.replace("-", "").isalnum():
+            raise IntegrationError("Invalid Jira issue key")
+        async with httpx.AsyncClient(timeout=20, transport=self.transport, auth=(self.email, self.token)) as client:
+            response = await client.get(f"{self.base_url}/rest/api/3/issue/{issue_key}", params={"fields": "summary,description,issuetype,status,priority,assignee,labels,components,issuelinks,acceptance criteria"})
+        if response.status_code == 404:
+            raise IntegrationError(f"Jira issue {issue_key} was not found or is not accessible")
+        if not response.is_success:
+            raise IntegrationError(f"Jira returned HTTP {response.status_code}: {response.text[:300]}")
+        data = response.json(); fields = data.get("fields", {})
+        return {"key": data.get("key"), "id": data.get("id"), "url": f"{self.base_url}/browse/{data.get('key')}",
+                "summary": fields.get("summary"), "description": fields.get("description"),
+                "issue_type": (fields.get("issuetype") or {}).get("name"), "status": (fields.get("status") or {}).get("name"),
+                "priority": (fields.get("priority") or {}).get("name"), "assignee": (fields.get("assignee") or {}).get("displayName"),
+                "labels": fields.get("labels", []), "components": [x.get("name") for x in fields.get("components", [])]}
