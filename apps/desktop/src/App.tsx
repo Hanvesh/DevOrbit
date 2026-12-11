@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity, Bot, ChevronLeft, ChevronRight, Database, ExternalLink, FolderGit2,
-  GitBranch, GitPullRequest, LayoutDashboard, RefreshCw, Settings, ShieldCheck,
-  TestTube2, TicketCheck,
+  GitBranch, GitPullRequest, LayoutDashboard, RefreshCw, Search, Settings, ShieldCheck,
+  TestTube2, TicketCheck, X,
 } from 'lucide-react';
 
 const API = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8765';
@@ -12,6 +12,8 @@ type Project = { id: string; name: string; path: string };
 type Budget = { provider: string; unit: string; cap_units: number; used_units: number; reserved_units: number; available_units: number; usage_percent_of_provider_allowance: number; cap_percentage?: number };
 type ViewId = 'dashboard' | 'projects' | 'jira' | 'implementation' | 'reviews' | 'database' | 'testing' | 'budget' | 'settings';
 type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null };
+type ActionPhase = 'running' | 'succeeded' | 'failed';
+type ActionEvent = { id: string; action: string; context: string; phase: ActionPhase; startedAt: number; finishedAt?: number; summary?: string };
 
 const NAV_ITEMS: Array<{ id: ViewId; label: string; Icon: typeof LayoutDashboard; badge?: string }> = [
   { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
@@ -27,6 +29,7 @@ const NAV_ITEMS: Array<{ id: ViewId; label: string; Icon: typeof LayoutDashboard
 export default function App() {
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectSearch, setProjectSearch] = useState('');
   const [projectPage, setProjectPage] = useState(1);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [health, setHealth] = useState('Checking');
@@ -56,17 +59,41 @@ export default function App() {
   const [databaseQuestion, setDatabaseQuestion] = useState('');
   const [engineeringOutput, setEngineeringOutput] = useState('');
   const [engineeringBusy, setEngineeringBusy] = useState(false);
+  const [activity, setActivity] = useState<ActionEvent[]>([]);
   const [writeTests, setWriteTests] = useState(false);
 
   const activeNavigation = activeView === 'settings'
     ? { id: 'settings' as const, label: 'Settings', Icon: Settings }
     : NAV_ITEMS.find((item) => item.id === activeView) ?? NAV_ITEMS[0];
   const pageTitle = activeView === 'dashboard' ? 'Developer Dashboard' : activeNavigation.label;
-  const totalPages = Math.max(1, Math.ceil(projects.length / PROJECT_PAGE_SIZE));
+  const matchingProjects = useMemo(() => {
+    const query = projectSearch.trim().toLowerCase();
+    if (!query) return projects;
+    return projects.filter((project) => project.name.toLowerCase().includes(query) || project.path.toLowerCase().includes(query));
+  }, [projectSearch, projects]);
+  const totalPages = Math.max(1, Math.ceil(matchingProjects.length / PROJECT_PAGE_SIZE));
   const visibleProjects = useMemo(() => {
     const start = (projectPage - 1) * PROJECT_PAGE_SIZE;
-    return projects.slice(start, start + PROJECT_PAGE_SIZE);
-  }, [projectPage, projects]);
+    return matchingProjects.slice(start, start + PROJECT_PAGE_SIZE);
+  }, [matchingProjects, projectPage]);
+
+  function beginAction(action: string, context: string) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const entry: ActionEvent = { id, action, context, phase: 'running', startedAt: Date.now() };
+    setActivity((current) => [entry, ...current].slice(0, 20));
+    return id;
+  }
+
+  function completeAction(id: string, phase: Exclude<ActionPhase, 'running'>, summary: string) {
+    setActivity((current) => current.map((entry) => entry.id === id
+      ? { ...entry, phase, summary, finishedAt: Date.now() }
+      : entry));
+  }
+
+  function actionDuration(entry: ActionEvent) {
+    const end = entry.finishedAt ?? Date.now();
+    return `${Math.max(0, Math.round((end - entry.startedAt) / 1000))}s`;
+  }
 
   async function refresh() {
     try {
@@ -91,6 +118,7 @@ export default function App() {
   }
 
   async function refreshJiraHealth() {
+    const actionId = beginAction('Check Jira connection', 'GET /api/v1/integrations/jira/health');
     setJiraStatus('Checking…');
     try {
       const response = await fetch(`${API}/api/v1/integrations/jira/health`);
@@ -98,22 +126,27 @@ export default function App() {
       if (!response.ok) throw new Error('Jira health check failed');
       setJiraHealth(data);
       setJiraStatus(data.configured ? 'Connected' : 'Board visible · credentials required for issue lookup');
-    } catch {
+      completeAction(actionId, 'succeeded', data.configured ? 'Jira credentials are configured.' : 'Board is visible; issue lookup credentials are not configured.');
+    } catch (error) {
       setJiraHealth(null);
       setJiraStatus('Unavailable');
+      completeAction(actionId, 'failed', error instanceof Error ? error.message : 'Jira health check failed.');
     }
   }
 
   function selectView(view: ViewId) {
     setActiveView(view);
-    if (view === 'jira') void refreshJiraHealth();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   useEffect(() => { void refresh(); }, []);
   useEffect(() => { if (activeView === 'jira') void refreshJiraHealth(); }, [activeView]);
+  useEffect(() => { setProjectPage(1); }, [projectSearch]);
+  useEffect(() => { setProjectPage((current) => Math.min(current, totalPages)); }, [totalPages]);
 
   async function addProject(event: React.FormEvent) {
     event.preventDefault();
+    const actionId = beginAction('Register repository', 'POST /api/v1/projects');
     setMessage('Registering repository…');
     try {
       const response = await fetch(`${API}/api/v1/projects`, {
@@ -123,9 +156,12 @@ export default function App() {
       if (!response.ok) throw new Error(data.detail ?? 'Unable to register repository');
       setName(''); setPath(''); setProjectPage(1);
       setMessage('Repository registered successfully.');
+      completeAction(actionId, 'succeeded', 'Repository registered and project list refreshed.');
       await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unexpected error');
+      const detail = error instanceof Error ? error.message : 'Unexpected error';
+      setMessage(detail);
+      completeAction(actionId, 'failed', detail);
     }
   }
 
@@ -134,6 +170,7 @@ export default function App() {
       ? window.confirm(`Increase the AI budget to ${capPercentage}% for all configured paid providers?`)
       : true;
     if (!confirmed) return;
+    const actionId = beginAction('Update AI budget policy', 'PUT /api/v1/ai/budget/policy');
     setBudgetMessage('Updating global AI budget…');
     try {
       const response = await fetch(`${API}/api/v1/ai/budget/policy`, {
@@ -144,14 +181,18 @@ export default function App() {
       if (!response.ok) throw new Error(data.detail ?? 'Unable to update budget');
       setBudgetMessage(`Global AI budget updated to ${data.cap_percentage}%.`);
       setAppliedCapPercentage(data.cap_percentage);
+      completeAction(actionId, 'succeeded', `Global cap set to ${data.cap_percentage}%.`);
       await refresh();
     } catch (error) {
-      setBudgetMessage(error instanceof Error ? error.message : 'Unexpected error');
+      const detail = error instanceof Error ? error.message : 'Unexpected error';
+      setBudgetMessage(detail);
+      completeAction(actionId, 'failed', detail);
     }
   }
 
   async function addProviderAllowance(event: React.FormEvent) {
     event.preventDefault();
+    const actionId = beginAction('Save provider allowance', 'POST /api/v1/providers/limits');
     setBudgetMessage('Saving provider allowance…');
     try {
       const response = await fetch(`${API}/api/v1/providers/limits`, {
@@ -161,29 +202,45 @@ export default function App() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail ?? 'Unable to save provider allowance');
       setBudgetMessage(`Allowance saved for ${data.provider}. Effective cap: ${data.cap_percentage}%.`);
-      setProviderName(''); setProviderAllowance(''); await refresh();
+      setProviderName(''); setProviderAllowance('');
+      completeAction(actionId, 'succeeded', `Allowance saved for ${data.provider}.`);
+      await refresh();
     } catch (error) {
-      setBudgetMessage(error instanceof Error ? error.message : 'Unexpected error');
+      const detail = error instanceof Error ? error.message : 'Unexpected error';
+      setBudgetMessage(detail);
+      completeAction(actionId, 'failed', detail);
     }
   }
 
   async function checkOllama() {
+    const actionId = beginAction('Check Ollama connection', 'GET /api/v1/providers/ollama/health');
     setOllamaStatus('Checking…');
     try {
       const response = await fetch(`${API}/api/v1/providers/ollama/health`);
       const data = await response.json();
+      const summary = data.available ? `Connected to ${data.model}.` : 'Ollama is unavailable.';
       setOllamaStatus(data.available ? `Connected · ${data.model}` : 'Unavailable');
-    } catch { setOllamaStatus('Unavailable'); }
+      completeAction(actionId, data.available ? 'succeeded' : 'failed', summary);
+    } catch {
+      setOllamaStatus('Unavailable');
+      completeAction(actionId, 'failed', 'Ollama health check failed.');
+    }
   }
 
   async function checkLoginProvider(kind: 'codex' | 'cursor') {
+    const actionId = beginAction(`Check ${kind === 'codex' ? 'Codex' : 'Cursor'} login`, `GET /api/v1/providers/${kind}/health`);
     const update = kind === 'codex' ? setCodexStatus : setCursorStatus;
     update('Checking…');
     try {
       const response = await fetch(`${API}/api/v1/providers/${kind}/health`);
       const data = await response.json();
+      const summary = data.configured ? `${kind === 'codex' ? 'Codex' : 'Cursor'} is signed in.` : 'Local CLI sign-in is required.';
       update(data.configured ? `Signed in${data.model ? ` · ${data.model}` : ''}` : 'Sign in required');
-    } catch { update('Unavailable'); }
+      completeAction(actionId, data.configured ? 'succeeded' : 'failed', summary);
+    } catch {
+      update('Unavailable');
+      completeAction(actionId, 'failed', 'Provider health check failed.');
+    }
   }
 
   async function runEngineering(endpoint: string, body: unknown, label: string) {
@@ -191,6 +248,7 @@ export default function App() {
       setEngineeringOutput('Select a repository first.');
       return;
     }
+    const actionId = beginAction(label, `POST /api/v1${endpoint.replace('{project}', selectedProject || '…')}`);
     setEngineeringBusy(true); setEngineeringOutput(`${label}…`);
     try {
       const response = await fetch(`${API}/api/v1${endpoint.replace('{project}', selectedProject)}`, {
@@ -199,25 +257,33 @@ export default function App() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail ?? `${label} failed`);
       setEngineeringOutput(JSON.stringify(data, null, 2));
+      completeAction(actionId, 'succeeded', 'The backend completed the request. Select the latest output below for details.');
     } catch (error) {
-      setEngineeringOutput(error instanceof Error ? error.message : 'Unexpected error');
+      const detail = error instanceof Error ? error.message : 'Unexpected error';
+      setEngineeringOutput(detail);
+      completeAction(actionId, 'failed', detail);
     } finally { setEngineeringBusy(false); }
   }
 
   async function scanAllRepositories() {
+    const actionId = beginAction('Scan registered repositories', 'GET /api/v1/testing/missing-repositories');
     setEngineeringBusy(true); setEngineeringOutput('Scanning registered repositories for missing tests…');
     try {
       const response = await fetch(`${API}/api/v1/testing/missing-repositories`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail ?? 'Scan failed');
       setEngineeringOutput(JSON.stringify(data, null, 2));
+      completeAction(actionId, 'succeeded', `${data.repository_count ?? 0} repositories scanned.`);
     } catch (error) {
-      setEngineeringOutput(error instanceof Error ? error.message : 'Unexpected error');
+      const detail = error instanceof Error ? error.message : 'Unexpected error';
+      setEngineeringOutput(detail);
+      completeAction(actionId, 'failed', detail);
     } finally { setEngineeringBusy(false); }
   }
 
   const providerSelector = <div className="provider-form compact-form">
-    <label>Target repository<select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}><option value="">Select registered repository</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+    <label>Search registered repositories<span className="search-control"><Search size={15}/><input type="search" value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="Search by name or path" aria-label="Search registered repositories"/>{projectSearch && <button type="button" className="clear-search" onClick={() => setProjectSearch('')} aria-label="Clear repository search"><X size={14}/></button>}</span></label>
+    <label>Target repository<select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}><option value="">Select registered repository</option>{matchingProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
     <label>AI execution provider<select value={aiProvider} onChange={(event) => setAiProvider(event.target.value as 'local' | 'codex' | 'cursor')}><option value="local">Local Ollama</option><option value="codex">Codex CLI login</option><option value="cursor">Cursor Agent CLI login</option></select></label>
   </div>;
 
@@ -228,9 +294,11 @@ export default function App() {
       <section className="panel"><div className="panel-heading"><div><h2>Projects & repositories</h2><p>Register and browse trusted local Git repositories.</p></div><FolderGit2 size={20}/></div>
         <form className="project-form" onSubmit={addProject}><label>Project name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="subscription-service" required/></label><label>Local repository path<input value={path} onChange={(event) => setPath(event.target.value)} placeholder="/home/user/projects/subscription-service" required/></label><button className="primary" type="submit">Register repository</button>{message && <p className="message">{message}</p>}</form>
       </section>
-      <section className="panel"><div className="panel-heading"><div><h3>Registered repositories</h3><p>{projects.length} repositories. Showing {visibleProjects.length ? (projectPage - 1) * PROJECT_PAGE_SIZE + 1 : 0}–{Math.min(projectPage * PROJECT_PAGE_SIZE, projects.length)}.</p></div></div>
-        <div className="project-list">{projects.length === 0 ? <div className="empty"><FolderGit2 size={28}/><strong>No repositories yet</strong><span>Register a local Git repository above.</span></div> : visibleProjects.map((project) => <div className="project-row" key={project.id}><div className="repo-icon"><GitBranch size={18}/></div><div className="repo-info"><strong>{project.name}</strong><small>{project.path}</small></div><span className="tag">Registered</span></div>)}</div>
-        {projects.length > PROJECT_PAGE_SIZE && <div className="pagination"><button className="secondary" disabled={projectPage === 1} onClick={() => setProjectPage((page) => Math.max(1, page - 1))}><ChevronLeft size={15}/> Previous</button><span aria-label={`Page ${projectPage} of ${totalPages}`}>Page {projectPage} of {totalPages}</span><button className="secondary" disabled={projectPage === totalPages} onClick={() => setProjectPage((page) => Math.min(totalPages, page + 1))}>Next <ChevronRight size={15}/></button></div>}
+      <section className="panel"><div className="panel-heading"><div><h3>Registered repositories</h3><p>{projects.length} repositories. {matchingProjects.length === projects.length ? 'Showing all registered repositories.' : `${matchingProjects.length} match the current search.`}</p></div></div>
+        <div className="search-bar"><Search size={17}/><input type="search" value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="Search repositories by name or path" aria-label="Search repositories"/>{projectSearch && <button type="button" className="clear-search" onClick={() => setProjectSearch('')} aria-label="Clear repository search"><X size={15}/></button>}</div>
+        <p className="pagination-summary">Showing {visibleProjects.length ? (projectPage - 1) * PROJECT_PAGE_SIZE + 1 : 0}–{Math.min(projectPage * PROJECT_PAGE_SIZE, matchingProjects.length)} of {matchingProjects.length} matching repositories.</p>
+        <div className="project-list">{projects.length === 0 ? <div className="empty"><FolderGit2 size={28}/><strong>No repositories yet</strong><span>Register a local Git repository above.</span></div> : matchingProjects.length === 0 ? <div className="empty"><Search size={28}/><strong>No repositories match this search</strong><span>Try a service name, country, or part of a repository path.</span></div> : visibleProjects.map((project) => <div className="project-row" key={project.id}><div className="repo-icon"><GitBranch size={18}/></div><div className="repo-info"><strong>{project.name}</strong><small>{project.path}</small></div><span className="tag">Registered</span></div>)}</div>
+        {matchingProjects.length > PROJECT_PAGE_SIZE && <div className="pagination"><button className="secondary" disabled={projectPage === 1} onClick={() => setProjectPage((page) => Math.max(1, page - 1))}><ChevronLeft size={15}/> Previous</button><span aria-label={`Page ${projectPage} of ${totalPages}`}>Page {projectPage} of {totalPages}</span><button className="secondary" disabled={projectPage === totalPages} onClick={() => setProjectPage((page) => Math.min(totalPages, page + 1))}>Next <ChevronRight size={15}/></button></div>}
       </section>
     </section>;
   }
@@ -271,6 +339,8 @@ export default function App() {
     </div></section></section>;
   }
 
+  const activityPanel = <section className="panel activity-panel" aria-live="polite"><div className="panel-heading"><div><h3>Action activity</h3><p>Request lifecycle and safe backend operation details.</p></div><Activity size={20}/></div>{activity.length === 0 ? <div className="empty activity-empty"><Activity size={26}/><strong>No actions yet</strong><span>When you run a workflow, its request and outcome appear here.</span></div> : <ol className="activity-list">{activity.map((entry) => <li className={`activity-item ${entry.phase}`} key={entry.id}><span className="activity-dot"/><div><strong>{entry.action}</strong><small>{entry.context}</small>{entry.summary && <p>{entry.summary}</p>}</div><span className="activity-meta">{entry.phase === 'running' ? 'Running' : entry.phase === 'succeeded' ? 'Complete' : 'Failed'} · {actionDuration(entry)}</span></li>)}</ol>}</section>;
+
   function renderContent() {
     if (activeView === 'projects') return renderProjects();
     if (activeView === 'jira') return renderJira();
@@ -283,5 +353,5 @@ export default function App() {
     return <section className="view-stack"><section className="welcome"><div><span className="eyebrow light">YOUR ENGINEERING COMMAND CENTER</span><h2>Build smarter. Ship confidently.</h2><p>Manage repositories, understand work and keep AI usage within your monthly budget.</p></div><div className="welcome-icon"><Bot size={54}/></div></section><section className="stats"><button className="stat-card stat-link" onClick={() => selectView('projects')}><div className="stat-icon blue"><FolderGit2/></div><span>Registered projects</span><strong>{projects.length}</strong><small>Browse repositories</small></button><button className="stat-card stat-link" onClick={() => selectView('budget')}><div className="stat-icon purple"><Activity/></div><span>AI providers tracked</span><strong>{budgets.length}</strong><small>Configure allowances</small></button><button className="stat-card stat-link" onClick={() => selectView('budget')}><div className="stat-icon green"><ShieldCheck/></div><span>DevOrbit usage cap</span><strong>{capPercentage}%</strong><small>Open budget guard</small></button></section>{projects.length === 0 && <section className="panel dashboard-empty"><FolderGit2 size={24}/><div><strong>No repositories yet</strong><p>Register or browse repositories from the Projects & Repositories workspace.</p></div><button className="secondary" onClick={() => selectView('projects')}>Open projects</button></section>}<section className="panel"><div className="panel-heading"><div><h3>Workspace shortcuts</h3><p>Choose a workflow to continue.</p></div></div><div className="module-grid">{NAV_ITEMS.filter((item) => item.id !== 'dashboard').map(({ id, label, Icon, badge }) => <button className="module-tile module-button" key={id} onClick={() => selectView(id)}><Icon size={20}/><strong>{label}</strong><small>{badge ?? 'Open workspace'}</small></button>)}</div></section></section>;
   }
 
-  return <div className="shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">D</div><div><strong>DevOrbit AI</strong><small>ENGINEERING WORKSPACE</small></div></div><div className="nav-label">WORKSPACE</div>{NAV_ITEMS.map(({ id, label, Icon, badge }) => <button className={`nav-item ${activeView === id ? 'active' : ''}`} key={id} onClick={() => selectView(id)} aria-current={activeView === id ? 'page' : undefined}><Icon size={17}/><span>{label}</span>{badge && <em>{badge}</em>}</button>)}<button className={`sidebar-bottom ${activeView === 'settings' ? 'active' : ''}`} onClick={() => selectView('settings')}><Settings size={17}/> <span>Settings</span><span className="version">v0.3.0</span></button></aside><main className="main"><header className="topbar"><div><span className="eyebrow">{activeNavigation.label.toUpperCase()}</span><h1>{pageTitle}</h1></div><div className="top-actions"><span className={`status ${health === 'Connected' ? 'ok' : 'warn'}`}><i/> {health}</span><button className="icon-button" onClick={() => void refresh()} title="Refresh workspace"><RefreshCw size={17}/></button></div></header>{renderContent()}<footer>DevOrbit AI · Local-first by design · No automatic code, database or merge actions</footer></main></div>;
+  return <div className="shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">D</div><div><strong>DevOrbit AI</strong><small>ENGINEERING WORKSPACE</small></div></div><div className="nav-label">WORKSPACE</div>{NAV_ITEMS.map(({ id, label, Icon, badge }) => <button className={`nav-item ${activeView === id ? 'active' : ''}`} key={id} onClick={() => selectView(id)} aria-current={activeView === id ? 'page' : undefined}><Icon size={17}/><span>{label}</span>{badge && <em>{badge}</em>}</button>)}<button className={`sidebar-bottom ${activeView === 'settings' ? 'active' : ''}`} onClick={() => selectView('settings')}><Settings size={17}/> <span>Settings</span><span className="version">v0.3.0</span></button></aside><main className="main"><header className="topbar"><div><span className="eyebrow">{activeNavigation.label.toUpperCase()}</span><h1>{pageTitle}</h1></div><div className="top-actions"><span className={`status ${health === 'Connected' ? 'ok' : 'warn'}`}><i/> {health}</span><button className="icon-button" onClick={() => void refresh()} title="Refresh workspace"><RefreshCw size={17}/></button></div></header>{renderContent()}{activityPanel}<footer>DevOrbit AI · Local-first by design · No automatic code, database or merge actions</footer></main></div>;
 }
