@@ -1,9 +1,31 @@
+from urllib.parse import urlparse, urlunparse
+
 import httpx
+
 from app.core.config import settings
 
 
 class IntegrationError(RuntimeError):
     pass
+
+
+def configured_jira_board_url() -> str | None:
+    """Return a safe, tenant-matched Jira board URL for display."""
+    if not settings.jira_board_url:
+        return None
+    board = urlparse(settings.jira_board_url)
+    base = urlparse(settings.jira_base_url)
+    if (
+        board.scheme != "https"
+        or not board.hostname
+        or board.username
+        or board.password
+        or board.fragment
+        or not board.path.startswith("/jira/")
+        or (base.hostname and board.hostname != base.hostname)
+    ):
+        return None
+    return urlunparse((board.scheme, board.netloc, board.path, "", board.query, ""))
 
 
 class JiraClient:

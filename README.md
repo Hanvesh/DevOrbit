@@ -141,6 +141,8 @@ Set these environment variables in `backend/.env` (copy from `.env.example`):
 
 ```env
 DEVORBIT_JIRA_BASE_URL=https://your-domain.atlassian.net
+# Optional board URL shown in the desktop Jira workspace. It must use the same tenant.
+DEVORBIT_JIRA_BOARD_URL=https://your-domain.atlassian.net/jira/software/projects/PROJECT/boards/1
 DEVORBIT_JIRA_EMAIL=you@example.com
 DEVORBIT_JIRA_API_TOKEN=your-jira-api-token
 ```
@@ -148,7 +150,7 @@ DEVORBIT_JIRA_API_TOKEN=your-jira-api-token
 - `GET /api/v1/integrations/jira/health`
 - `POST /api/v1/integrations/jira/issues/explain` with `{"issue_key":"DEV-123","provider":"local"}`
 
-Jira credentials remain in environment configuration and are not persisted to SQLite.
+Jira credentials remain in environment configuration and are not persisted to SQLite. `DEVORBIT_JIRA_BOARD_URL` is display-only metadata: the Jira workspace exposes it as an external link after validating that it is HTTPS, has no embedded credentials, and belongs to the configured Jira tenant.
 
 ### GitHub PR and GitLab MR review
 

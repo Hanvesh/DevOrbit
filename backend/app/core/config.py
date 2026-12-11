@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     cursor_cli_timeout_seconds: int = 180
     allowed_project_roots: str = ""
     jira_base_url: str = ""
+    jira_board_url: str = ""
     jira_email: str = ""
     jira_api_token: str = ""
     github_token: str = ""

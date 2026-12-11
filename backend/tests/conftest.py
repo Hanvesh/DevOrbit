@@ -9,11 +9,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database.session import Base, get_db
+from app.core.config import settings
 from app.main import app
 
 
 @pytest.fixture()
 def client(monkeypatch):
+    monkeypatch.setattr(settings, "allowed_project_roots", "")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     Base.metadata.create_all(bind=engine)

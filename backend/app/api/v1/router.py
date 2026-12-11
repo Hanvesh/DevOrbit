@@ -14,7 +14,7 @@ from app.ai.providers.cursor_cli import CursorCliProvider
 from app.ai.execution import AIExecutionService
 from app.ai.budget import reserve_budget, reconcile_budget, budget_summary, BudgetExceeded, get_budget_policy, update_budget_policy
 from app.schemas.budget import JiraExplainRequest, MergeRequestReviewRequest, TestGenerationRequest, DatabaseInspectRequest, DatabaseQueryRequest, ReadonlySqlRequest, TestRunRequest
-from app.integrations.jira import JiraClient, IntegrationError
+from app.integrations.jira import JiraClient, IntegrationError, configured_jira_board_url
 from app.integrations.merge_requests import MergeRequestClient
 from app.services.testing.repository_tests import scan_repository, read_sources, repository_test_context
 from app.services.testing.test_runner import run_repository_tests
@@ -253,8 +253,13 @@ def _safe_db_path(project_path: str, database_path: str) -> str:
 
 @router.get("/integrations/jira/health")
 def jira_health():
-    client=JiraClient()
-    return {"provider":"jira-cloud","configured":client.configured,"base_url":client.base_url or None}
+    client = JiraClient()
+    return {
+        "provider": "jira-cloud",
+        "configured": client.configured,
+        "base_url": client.base_url or None,
+        "board_url": configured_jira_board_url(),
+    }
 
 
 @router.post("/integrations/jira/issues/explain")
