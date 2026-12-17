@@ -11,7 +11,7 @@ const PROJECT_PAGE_SIZE = 12;
 type Project = { id: string; name: string; path: string };
 type Budget = { provider: string; unit: string; cap_units: number; used_units: number; reserved_units: number; available_units: number; usage_percent_of_provider_allowance: number; cap_percentage?: number };
 type ViewId = 'dashboard' | 'projects' | 'jira' | 'implementation' | 'reviews' | 'database' | 'testing' | 'budget' | 'settings';
-type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null };
+type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null; email_configured: boolean; api_token_configured: boolean };
 type ProjectGroup = { folder: string; projects: Project[] };
 type RemoteMetadata = { provider_type: 'github' | 'gitlab' | null; repository: string | null };
 type IntegrationHealth = { configured: boolean; base_url?: string };
@@ -103,6 +103,10 @@ export default function App() {
   }, [matchingProjects, projectPage]);
   const matchingProjectGroups = useMemo(() => groupProjects(matchingProjects), [matchingProjects]);
   const visibleProjectGroups = useMemo(() => groupProjects(visibleProjects), [visibleProjects]);
+  const jiraMissingSettings = jiraHealth ? [
+    !jiraHealth.email_configured && 'DEVORBIT_JIRA_EMAIL',
+    !jiraHealth.api_token_configured && 'DEVORBIT_JIRA_API_TOKEN',
+  ].filter(Boolean) : [];
 
   function beginAction(action: string, context: string) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -152,8 +156,9 @@ export default function App() {
       const data = await response.json() as JiraHealth;
       if (!response.ok) throw new Error('Jira health check failed');
       setJiraHealth(data);
-      setJiraStatus(data.configured ? 'Connected' : 'Board visible · credentials required for issue lookup');
-      completeAction(actionId, 'succeeded', data.configured ? 'Jira credentials are configured.' : 'Board is visible; issue lookup credentials are not configured.');
+      const missing = [!data.email_configured && 'email', !data.api_token_configured && 'API token'].filter(Boolean);
+      setJiraStatus(data.configured ? 'Connected' : `Board visible · missing Jira ${missing.join(' and ')}`);
+      completeAction(actionId, 'succeeded', data.configured ? 'Jira credentials are configured.' : `Board is visible; missing ${missing.join(' and ')}.`);
     } catch (error) {
       setJiraHealth(null);
       setJiraStatus('Unavailable');
@@ -386,7 +391,7 @@ export default function App() {
     return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Jira Intelligence</h2><p>Open the team board and explain accessible Jira issues.</p></div><TicketCheck size={20}/></div>
       <div className="integration-status"><div><strong>Jira connection</strong><p>{jiraStatus}</p>{jiraHealth?.base_url && <small>{jiraHealth.base_url}</small>}</div><button className="secondary" onClick={() => void refreshJiraHealth()}>Refresh Jira status</button></div>
       {jiraHealth?.board_url ? <a className="primary external-link" href={jiraHealth.board_url} target="_blank" rel="noreferrer noopener">Open LPM board <ExternalLink size={15}/></a> : <p className="notice">No safe Jira board URL is configured by the backend.</p>}
-      <div className="provider-form"><label>Issue key<input value={jiraKey} onChange={(event) => setJiraKey(event.target.value)} placeholder="LPM-123"/></label><button className="secondary" disabled={engineeringBusy || !jiraKey.trim()} onClick={() => void runEngineering('/integrations/jira/issues/explain', { issue_key: jiraKey, provider: aiProvider, task_id: `jira-${jiraKey}` }, 'Explaining Jira issue')}>Explain Jira issue</button></div>
+      <div className="provider-form"><label>Issue key<input value={jiraKey} onChange={(event) => setJiraKey(event.target.value)} placeholder="LPM-123"/></label>{!jiraHealth?.configured && <p className="configuration-warning">Issue lookup is disabled until {jiraMissingSettings.join(' and ') || 'Jira credentials'} is configured in backend/.env.</p>}<button className="secondary" disabled={engineeringBusy || !jiraKey.trim() || !jiraHealth?.configured} onClick={() => void runEngineering('/integrations/jira/issues/explain', { issue_key: jiraKey, provider: aiProvider, task_id: `jira-${jiraKey}` }, 'Explaining Jira issue')}>Explain Jira issue</button></div>
       {providerSelector}{output}
     </section></section>;
   }

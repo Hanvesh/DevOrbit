@@ -14,7 +14,7 @@ from app.ai.providers.cursor_cli import CursorCliProvider
 from app.ai.execution import AIExecutionService
 from app.ai.budget import reserve_budget, reconcile_budget, budget_summary, BudgetExceeded, get_budget_policy, update_budget_policy
 from app.schemas.budget import JiraExplainRequest, MergeRequestReviewRequest, TestGenerationRequest, DatabaseInspectRequest, DatabaseQueryRequest, ReadonlySqlRequest, TestRunRequest
-from app.integrations.jira import JiraClient, IntegrationError, configured_jira_board_url
+from app.integrations.jira import JiraClient, IntegrationConfigurationError, IntegrationError, configured_jira_board_url
 from app.integrations.merge_requests import MergeRequestClient, ReviewConfigurationError, ReviewRequestError
 from app.services.testing.repository_tests import scan_repository, read_sources, repository_test_context
 from app.services.testing.test_runner import run_repository_tests
@@ -267,13 +267,19 @@ def jira_health():
         "configured": client.configured,
         "base_url": client.base_url or None,
         "board_url": configured_jira_board_url(),
+        "email_configured": bool(client.email),
+        "api_token_configured": bool(client.token),
     }
 
 
 @router.post("/integrations/jira/issues/explain")
 async def explain_jira_issue(payload: JiraExplainRequest, db: Session = Depends(get_db)):
-    try: issue=await JiraClient().get_issue(payload.issue_key)
-    except IntegrationError as exc: raise HTTPException(status_code=502, detail=str(exc)) from exc
+    try:
+        issue = await JiraClient().get_issue(payload.issue_key)
+    except IntegrationConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except IntegrationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     result=await _run_ai(db,payload.provider,"jira",payload.task_id,
         f"""Explain this Jira issue for an engineer. Return: summary, requirements, acceptance criteria, impacted components, edge cases, implementation plan, test plan, open questions. Do not invent requirements.
 
@@ -287,7 +293,13 @@ def github_health(): return {"provider":"github","configured":bool(settings.gith
 
 
 @router.get("/integrations/gitlab/health")
-def gitlab_health(): return {"provider":"gitlab","configured":bool(settings.gitlab_token),"base_url":settings.gitlab_base_url}
+def gitlab_health():
+    return {
+        "provider": "gitlab",
+        "configured": bool(settings.gitlab_token),
+        "token_configured": bool(settings.gitlab_token),
+        "base_url": settings.gitlab_base_url,
+    }
 
 
 @router.post("/integrations/merge-requests/review")

@@ -9,6 +9,10 @@ class IntegrationError(RuntimeError):
     pass
 
 
+class IntegrationConfigurationError(IntegrationError):
+    """A required local integration setting is missing."""
+
+
 def configured_jira_board_url() -> str | None:
     """Return a safe, tenant-matched Jira board URL for display."""
     if not settings.jira_board_url:
@@ -41,7 +45,7 @@ class JiraClient:
 
     async def get_issue(self, issue_key: str):
         if not self.configured:
-            raise IntegrationError("Configure DEVORBIT_JIRA_BASE_URL, DEVORBIT_JIRA_EMAIL and DEVORBIT_JIRA_API_TOKEN")
+            raise IntegrationConfigurationError("Configure DEVORBIT_JIRA_BASE_URL, DEVORBIT_JIRA_EMAIL and DEVORBIT_JIRA_API_TOKEN")
         if not issue_key.replace("-", "").isalnum():
             raise IntegrationError("Invalid Jira issue key")
         async with httpx.AsyncClient(timeout=20, transport=self.transport, auth=(self.email, self.token)) as client:
