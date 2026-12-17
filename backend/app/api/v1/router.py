@@ -15,7 +15,7 @@ from app.ai.execution import AIExecutionService
 from app.ai.budget import reserve_budget, reconcile_budget, budget_summary, BudgetExceeded, get_budget_policy, update_budget_policy
 from app.schemas.budget import JiraExplainRequest, MergeRequestReviewRequest, TestGenerationRequest, DatabaseInspectRequest, DatabaseQueryRequest, ReadonlySqlRequest, TestRunRequest
 from app.integrations.jira import JiraClient, IntegrationError, configured_jira_board_url
-from app.integrations.merge_requests import MergeRequestClient
+from app.integrations.merge_requests import MergeRequestClient, ReviewConfigurationError, ReviewRequestError
 from app.services.testing.repository_tests import scan_repository, read_sources, repository_test_context
 from app.services.testing.test_runner import run_repository_tests
 from app.services.database.sqlite_copilot import inspect_sqlite, execute_readonly_sql
@@ -295,7 +295,12 @@ async def review_merge_request(payload: MergeRequestReviewRequest, db: Session =
     client=MergeRequestClient()
     try:
         mr=await (client.github_pr(payload.repository,payload.number) if payload.provider_type=="github" else client.gitlab_mr(payload.repository,payload.number))
-    except IntegrationError as exc: raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ReviewConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ReviewRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except IntegrationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     diff="\n".join(f"FILE {f['path']} [{f.get('status','changed')}]\n{f.get('patch','')[:12000]}" for f in mr["files"])
     result=await _run_ai(db,payload.provider,"code-review",payload.task_id,
         f"""Review this merge request. Identify only actionable bugs, security risks, regressions, missing tests and performance problems. For each finding include severity, file, evidence, impact and fix. If none, say no findings. Do not assume omitted diff context.

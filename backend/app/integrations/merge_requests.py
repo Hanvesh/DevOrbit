@@ -7,56 +7,64 @@ from app.core.config import settings
 from app.integrations.jira import IntegrationError
 
 
+class ReviewRequestError(IntegrationError):
+    """A client-supplied repository reference cannot be reviewed."""
+
+
+class ReviewConfigurationError(ReviewRequestError):
+    """A required remote-integration setting is absent."""
+
+
 _PATH_PART = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 def _url_repository(provider_type: str, raw: str, gitlab_base_url: str) -> str:
     parsed = urlparse(raw)
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise IntegrationError("Repository URLs cannot contain credentials, query parameters, or fragments")
+        raise ReviewRequestError("Repository URLs cannot contain credentials, query parameters, or fragments")
     host = (parsed.hostname or "").lower()
     path = parsed.path.strip("/").removesuffix(".git")
     configured_gitlab_host = (urlparse(gitlab_base_url).hostname or "").lower()
     if host == "github.com":
         if provider_type != "github":
-            raise IntegrationError("This URL is hosted by GitHub. Select GitHub PR before reviewing it")
+            raise ReviewRequestError("This URL is hosted by GitHub. Select GitHub PR before reviewing it")
         if len(path.split("/")) != 2:
-            raise IntegrationError("GitHub URLs must identify an owner/repository, not a pull-request page")
+            raise ReviewRequestError("GitHub URLs must identify an owner/repository, not a pull-request page")
         return path
     if host:
         if provider_type != "gitlab":
-            raise IntegrationError("This URL is hosted by GitLab. Select GitLab MR before reviewing it")
+            raise ReviewRequestError("This URL is hosted by GitLab. Select GitLab MR before reviewing it")
         if host != configured_gitlab_host:
-            raise IntegrationError(
+            raise ReviewRequestError(
                 f"GitLab URL host {host} does not match the configured GitLab instance {configured_gitlab_host}"
             )
         if "/-/" in path:
-            raise IntegrationError("GitLab URLs must identify a project path, not a merge-request page")
+            raise ReviewRequestError("GitLab URLs must identify a project path, not a merge-request page")
         return path
-    raise IntegrationError("Repository URL must include a supported host")
+    raise ReviewRequestError("Repository URL must include a supported host")
 
 
 def normalize_repository_reference(provider_type: str, raw_repository: str, gitlab_base_url: str) -> str:
     """Accept a canonical project slug or a safe provider URL and return a slug."""
     raw = raw_repository.strip()
     if not raw:
-        raise IntegrationError("Repository is required")
+        raise ReviewRequestError("Repository is required")
     if raw.startswith(("http://", "https://")):
         if not raw.startswith("https://"):
-            raise IntegrationError("Repository URLs must use HTTPS")
+            raise ReviewRequestError("Repository URLs must use HTTPS")
         candidate = _url_repository(provider_type, raw, gitlab_base_url)
     elif raw.startswith("git@"):
         match = re.fullmatch(r"git@([^:]+):/?(.+?)(?:\.git)?", raw)
         if not match:
-            raise IntegrationError("Repository SSH URL is invalid")
+            raise ReviewRequestError("Repository SSH URL is invalid")
         host, candidate = match.groups()
         if host.lower() == "github.com" and provider_type != "github":
-            raise IntegrationError("This URL is hosted by GitHub. Select GitHub PR before reviewing it")
+            raise ReviewRequestError("This URL is hosted by GitHub. Select GitHub PR before reviewing it")
         if host.lower() != "github.com" and provider_type != "gitlab":
-            raise IntegrationError("This URL is hosted by GitLab. Select GitLab MR before reviewing it")
+            raise ReviewRequestError("This URL is hosted by GitLab. Select GitLab MR before reviewing it")
         configured_gitlab_host = (urlparse(gitlab_base_url).hostname or "").lower()
         if provider_type == "gitlab" and host.lower() != configured_gitlab_host:
-            raise IntegrationError(
+            raise ReviewRequestError(
                 f"GitLab URL host {host.lower()} does not match the configured GitLab instance {configured_gitlab_host}"
             )
     else:
@@ -64,11 +72,11 @@ def normalize_repository_reference(provider_type: str, raw_repository: str, gitl
     candidate = candidate.removesuffix(".git")
     parts = candidate.split("/")
     if provider_type == "github" and len(parts) != 2:
-        raise IntegrationError("GitHub repository must be owner/repository")
+        raise ReviewRequestError("GitHub repository must be owner/repository")
     if provider_type == "gitlab" and len(parts) < 2:
-        raise IntegrationError("GitLab repository must be group/project or a subgroup/project path")
+        raise ReviewRequestError("GitLab repository must be group/project or a subgroup/project path")
     if not all(_PATH_PART.fullmatch(part) for part in parts):
-        raise IntegrationError("Repository path contains unsupported characters")
+        raise ReviewRequestError("Repository path contains unsupported characters")
     return "/".join(parts)
 
 
@@ -82,7 +90,7 @@ class MergeRequestClient:
     async def github_pr(self, repo: str, number: int):
         repository = normalize_repository_reference("github", repo, self.gitlab_base_url)
         if not self.github_token:
-            raise IntegrationError("GitHub is not configured. Set DEVORBIT_GITHUB_TOKEN with repository pull-request read access")
+            raise ReviewConfigurationError("GitHub is not configured. Set DEVORBIT_GITHUB_TOKEN with repository pull-request read access")
         headers = {"Authorization": f"Bearer {self.github_token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         try:
             async with httpx.AsyncClient(timeout=30, transport=self.transport, headers=headers) as client:
@@ -102,7 +110,7 @@ class MergeRequestClient:
     async def gitlab_mr(self, project_id: str, iid: int):
         repository = normalize_repository_reference("gitlab", project_id, self.gitlab_base_url)
         if not self.gitlab_token:
-            raise IntegrationError("GitLab is not configured. Set DEVORBIT_GITLAB_TOKEN with project merge-request read access")
+            raise ReviewConfigurationError("GitLab is not configured. Set DEVORBIT_GITLAB_TOKEN with project merge-request read access")
         headers = {"PRIVATE-TOKEN": self.gitlab_token}
         project = quote(repository, safe="")
         try:
