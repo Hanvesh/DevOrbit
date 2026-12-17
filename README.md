@@ -161,7 +161,7 @@ DEVORBIT_GITLAB_BASE_URL=https://gitlab.com
 DEVORBIT_GITLAB_TOKEN=your-gitlab-token
 ```
 
-The GitLab integration authenticates with `DEVORBIT_GITLAB_TOKEN`; it does not use a Git `user.name` or password. For a self-managed GitLab instance, set the base URL to the instance root, without `/api/v4`. Use a token with the minimum read access required for the target project and merge request.
+The GitLab integration authenticates with `DEVORBIT_GITLAB_TOKEN`; it does not use a Git `user.name` or password. The desktop app deliberately never displays the token. It only reports whether the backend loaded a non-empty token through `GET /api/v1/integrations/gitlab/health`. For a self-managed GitLab instance, set the base URL to the instance root, without `/api/v4`. Use a token with the minimum read access required for the target project and merge request. The launcher prints `GitLab token configured: yes` or `no` without exposing the value.
 
 Use `POST /api/v1/integrations/merge-requests/review` with one of:
 
