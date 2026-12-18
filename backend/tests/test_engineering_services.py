@@ -33,11 +33,15 @@ def test_sqlite_copilot_rejects_mutation(tmp_path):
 @pytest.mark.asyncio
 async def test_jira_client_normalizes_issue():
     import httpx
+    from datetime import datetime, timedelta, timezone
     from app.integrations.jira import JiraClient
+    from app.integrations.session import JiraOAuthSession
     def handler(request):
-        assert request.url.path.endswith('/rest/api/3/issue/DEV-7')
+        assert request.url.path.endswith('/ex/jira/cloud-7/rest/api/3/issue/DEV-7')
+        assert request.headers['Authorization'] == 'Bearer test-token'
         return httpx.Response(200,json={"key":"DEV-7","id":"7","fields":{"summary":"Fix billing","issuetype":{"name":"Bug"},"status":{"name":"Open"},"priority":{"name":"High"},"labels":["payments"],"components":[{"name":"billing"}]}})
-    client=JiraClient("https://example.atlassian.net","dev@example.com","token",httpx.MockTransport(handler))
+    session=JiraOAuthSession(site_url="https://example.atlassian.net",cloud_id="cloud-7",board_url=None,access_token="test-token",expires_at=datetime.now(timezone.utc)+timedelta(minutes=5))
+    client=JiraClient(session_config=session,transport=httpx.MockTransport(handler))
     issue=await client.get_issue("DEV-7")
     assert issue["summary"] == "Fix billing"
     assert issue["components"] == ["billing"]

@@ -11,7 +11,9 @@ const PROJECT_PAGE_SIZE = 12;
 type Project = { id: string; name: string; path: string };
 type Budget = { provider: string; unit: string; cap_units: number; used_units: number; reserved_units: number; available_units: number; usage_percent_of_provider_allowance: number; cap_percentage?: number };
 type ViewId = 'dashboard' | 'projects' | 'jira' | 'implementation' | 'reviews' | 'database' | 'testing' | 'budget' | 'settings';
-type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null; email_configured: boolean; api_token_configured: boolean; storage?: string };
+type JiraHealth = { configured: boolean; site_url: string | null; board_url: string | null; cloud_id_configured: boolean; auth_method: string; storage?: string };
+type JiraOAuthResource = { cloud_id: string; name: string; site_url: string };
+type JiraOAuthStatus = { status: string; attempt_id?: string; redirect_uri: string; resources: JiraOAuthResource[]; error?: string | null; detail?: string };
 type IntegrationHealth = { configured: boolean; token_configured?: boolean; base_url?: string | null; storage?: string };
 type ProjectGroup = { folder: string; projects: Project[] };
 type RemoteMetadata = { provider_type: 'github' | 'gitlab' | null; repository: string | null };
@@ -74,11 +76,11 @@ export default function App() {
   const [selectedProject, setSelectedProject] = useState('');
   const [jiraKey, setJiraKey] = useState('');
   const [jiraHealth, setJiraHealth] = useState<JiraHealth | null>(null);
-  const [jiraStatus, setJiraStatus] = useState('Not checked');
-  const [jiraBaseUrl, setJiraBaseUrl] = useState('');
+  const [jiraStatus, setJiraStatus] = useState('Not connected');
+  const [jiraClientId, setJiraClientId] = useState('');
+  const [jiraClientSecret, setJiraClientSecret] = useState('');
   const [jiraBoardUrl, setJiraBoardUrl] = useState('');
-  const [jiraEmail, setJiraEmail] = useState('');
-  const [jiraApiToken, setJiraApiToken] = useState('');
+  const [jiraOAuthStatus, setJiraOAuthStatus] = useState<JiraOAuthStatus | null>(null);
   const [githubToken, setGithubToken] = useState('');
   const [githubIntegrationHealth, setGithubIntegrationHealth] = useState<IntegrationHealth | null>(null);
   const [gitlabBaseUrl, setGitlabBaseUrl] = useState('');
@@ -113,10 +115,7 @@ export default function App() {
   }, [matchingProjects, projectPage]);
   const matchingProjectGroups = useMemo(() => groupProjects(matchingProjects), [matchingProjects]);
   const visibleProjectGroups = useMemo(() => groupProjects(visibleProjects), [visibleProjects]);
-  const jiraMissingSettings = jiraHealth ? [
-    !jiraHealth.email_configured && 'DEVORBIT_JIRA_EMAIL',
-    !jiraHealth.api_token_configured && 'DEVORBIT_JIRA_API_TOKEN',
-  ].filter(Boolean) : [];
+  const jiraNeedsConnection = !jiraHealth?.configured;
 
   function beginAction(action: string, context: string) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -159,22 +158,73 @@ export default function App() {
   }
 
   async function refreshJiraHealth() {
-    const actionId = beginAction('Check Jira connection', 'GET /api/v1/integrations/jira/health');
+    const actionId = beginAction('Check Jira OAuth connection', 'GET /api/v1/integrations/jira/health');
     setJiraStatus('Checking…');
     try {
       const response = await fetch(`${API}/api/v1/integrations/jira/health`);
       const data = await response.json() as JiraHealth;
       if (!response.ok) throw new Error('Jira health check failed');
       setJiraHealth(data);
-      setJiraBaseUrl((current) => current || data.base_url || '');
       setJiraBoardUrl((current) => current || data.board_url || '');
-      const missing = [!data.email_configured && 'email', !data.api_token_configured && 'API token'].filter(Boolean);
-      setJiraStatus(data.configured ? 'Connected' : `Board visible · missing Jira ${missing.join(' and ')}`);
-      completeAction(actionId, 'succeeded', data.configured ? 'Jira credentials are configured.' : `Board is visible; missing ${missing.join(' and ')}.`);
+      setJiraStatus(data.configured ? 'Connected through Atlassian OAuth' : 'Connect with Atlassian OAuth in Settings → Integrations');
+      completeAction(actionId, 'succeeded', data.configured ? 'Jira OAuth session is active.' : 'No active Jira OAuth session.');
     } catch (error) {
       setJiraHealth(null);
       setJiraStatus('Unavailable');
       completeAction(actionId, 'failed', error instanceof Error ? error.message : 'Jira health check failed.');
+    }
+  }
+
+  async function refreshJiraOAuthStatus() {
+    try {
+      const response = await fetch(`${API}/api/v1/integrations/jira/oauth/status`);
+      const data = await response.json() as JiraOAuthStatus;
+      if (!response.ok) throw new Error('Jira OAuth status check failed');
+      setJiraOAuthStatus(data);
+      const healthResponse = await fetch(`${API}/api/v1/integrations/jira/health`);
+      const health = await healthResponse.json() as JiraHealth;
+      if (healthResponse.ok) {
+        setJiraHealth(health);
+        setJiraStatus(health.configured ? 'Connected through Atlassian OAuth' : 'Authorization in progress');
+      }
+      if (data.status === 'failed' || data.status === 'expired') setIntegrationMessage(data.error || 'Jira authorization did not complete.');
+      if (health.configured) { setJiraOAuthStatus(null); setIntegrationMessage('Jira authorization completed.'); }
+    } catch {
+      setIntegrationMessage('Unable to check Jira authorization status.');
+    }
+  }
+
+  async function startJiraOAuth(event: React.FormEvent) {
+    event.preventDefault();
+    const actionId = beginAction('Start Jira OAuth authorization', 'POST /api/v1/integrations/jira/oauth/start');
+    setIntegrationMessage('Opening Atlassian authorization in your browser…');
+    try {
+      const response = await fetch(`${API}/api/v1/integrations/jira/oauth/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id: jiraClientId, client_secret: jiraClientSecret, board_url: jiraBoardUrl || null }) });
+      const data = await response.json() as JiraOAuthStatus;
+      if (!response.ok) throw new Error(data.detail ?? 'Unable to start Jira authorization');
+      setJiraClientSecret('');
+      setJiraOAuthStatus(data);
+      setIntegrationMessage('Authorize DevOrbit in your browser, then return here.');
+      completeAction(actionId, 'succeeded', 'Browser authorization started; waiting for Atlassian consent.');
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Unable to start Jira authorization';
+      setIntegrationMessage(detail);
+      completeAction(actionId, 'failed', detail);
+    }
+  }
+
+  async function selectJiraOAuthSite(cloudId: string) {
+    if (!jiraOAuthStatus?.attempt_id) return;
+    const actionId = beginAction('Select authorized Jira site', 'PUT /api/v1/integrations/jira/oauth/{attempt}/site');
+    try {
+      const response = await fetch(`${API}/api/v1/integrations/jira/oauth/${jiraOAuthStatus.attempt_id}/site`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cloud_id: cloudId }) });
+      const data = await response.json() as JiraHealth;
+      if (!response.ok) throw new Error('Unable to select Jira site');
+      setJiraHealth(data); setJiraOAuthStatus(null); setIntegrationMessage('Jira OAuth session is active.');
+      completeAction(actionId, 'succeeded', 'Authorized Jira site selected.');
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Unable to select Jira site';
+      setIntegrationMessage(detail); completeAction(actionId, 'failed', detail);
     }
   }
 
@@ -229,14 +279,6 @@ export default function App() {
     }
   }
 
-  async function saveJiraSession(event: React.FormEvent) {
-    event.preventDefault();
-    const health = await saveIntegration('/integrations/jira/session', { base_url: jiraBaseUrl, board_url: jiraBoardUrl || null, email: jiraEmail, api_token: jiraApiToken }, 'Configure Jira session');
-    if (health) {
-      setJiraHealth(health as JiraHealth); setJiraApiToken(''); await refreshJiraHealth();
-    }
-  }
-
   async function saveGitHubSession(event: React.FormEvent) {
     event.preventDefault();
     const health = await saveIntegration('/integrations/github/session', { token: githubToken }, 'Configure GitHub session');
@@ -250,7 +292,7 @@ export default function App() {
   }
 
   async function clearJiraSession() {
-    if (await clearIntegration('/integrations/jira/session', 'Clear Jira session')) { setJiraEmail(''); setJiraApiToken(''); await refreshJiraHealth(); }
+    if (await clearIntegration('/integrations/jira/session', 'Clear Jira OAuth session')) { setJiraClientSecret(''); setJiraOAuthStatus(null); await refreshJiraHealth(); }
   }
 
   async function clearGitHubSession() {
@@ -306,7 +348,8 @@ export default function App() {
   }
 
   useEffect(() => { void refresh(); }, []);
-  useEffect(() => { if (activeView === 'jira') void refreshJiraHealth(); }, [activeView]);
+  useEffect(() => { if (activeView === 'jira') { void refreshJiraHealth(); void refreshJiraOAuthStatus(); } }, [activeView]);
+  useEffect(() => { if (jiraOAuthStatus?.status === 'pending' || jiraOAuthStatus?.status === 'site_selection_required') { const timer = window.setInterval(() => void refreshJiraOAuthStatus(), 2000); return () => window.clearInterval(timer); } }, [jiraOAuthStatus?.status]);
   useEffect(() => { if (activeView === 'reviews') void refreshReviewHealth(); }, [activeView]);
   useEffect(() => { if (activeView === 'settings') void refreshIntegrationSettings(); }, [activeView]);
   useEffect(() => { setProjectPage(1); }, [projectSearch]);
@@ -474,9 +517,9 @@ export default function App() {
 
   function renderJira() {
     return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Jira Intelligence</h2><p>Open the team board and explain accessible Jira issues.</p></div><TicketCheck size={20}/></div>
-      <div className="integration-status"><div><strong>Jira connection</strong><p>{jiraStatus}</p>{jiraHealth?.base_url && <small>{jiraHealth.base_url}</small>}</div><button className="secondary" onClick={() => void refreshJiraHealth()}>Refresh Jira status</button></div>
+      <div className="integration-status"><div><strong>Jira connection</strong><p>{jiraStatus}</p>{jiraHealth?.site_url && <small>{jiraHealth.site_url}</small>}</div><button className="secondary" onClick={() => { void refreshJiraHealth(); void refreshJiraOAuthStatus(); }}>Refresh Jira status</button></div>
       {jiraHealth?.board_url ? <a className="primary external-link" href={jiraHealth.board_url} target="_blank" rel="noreferrer noopener">Open LPM board <ExternalLink size={15}/></a> : <p className="notice">No safe Jira board URL is configured by the backend.</p>}
-      <div className="provider-form"><label>Issue key<input value={jiraKey} onChange={(event) => setJiraKey(event.target.value)} placeholder="LPM-123"/></label>{!jiraHealth?.configured && <p className="configuration-warning">Issue lookup is disabled until {jiraMissingSettings.join(' and ') || 'Jira credentials'} is configured in Settings → Integrations for this session.</p>}<button className="secondary" disabled={engineeringBusy || !jiraKey.trim() || !jiraHealth?.configured} onClick={() => void runEngineering('/integrations/jira/issues/explain', { issue_key: jiraKey, provider: aiProvider, task_id: `jira-${jiraKey}` }, 'Explaining Jira issue')}>Explain Jira issue</button></div>
+      <div className="provider-form"><label>Issue key<input value={jiraKey} onChange={(event) => setJiraKey(event.target.value)} placeholder="LPM-123"/></label>{jiraNeedsConnection && <p className="configuration-warning">Issue lookup is disabled until Jira is connected with Atlassian OAuth in Settings → Integrations.</p>}<button className="secondary" disabled={engineeringBusy || !jiraKey.trim() || jiraNeedsConnection} onClick={() => void runEngineering('/integrations/jira/issues/explain', { issue_key: jiraKey, provider: aiProvider, task_id: `jira-${jiraKey}` }, 'Explaining Jira issue')}>Explain Jira issue</button></div>
       {providerSelector}{output}
     </section></section>;
   }
@@ -520,7 +563,7 @@ export default function App() {
     if (activeView === 'testing') return renderTesting();
     if (activeView === 'budget') return renderBudget();
     if (activeView === 'implementation') return <section className="panel planned-view"><GitBranch size={34}/><h2>Implementation Engine</h2><p>This module is planned. DevOrbit currently supports repository analysis, reviews, testing and read-only database assistance without automatic implementation changes.</p><button className="secondary" onClick={() => selectView('testing')}>Open Testing Assistant</button></section>;
-    if (activeView === 'settings') return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Integrations</h2><p>Session-only credentials stay in local process memory and clear when the backend stops.</p></div><Settings size={20}/></div><p className="notice">DevOrbit never writes these values to `.env`, SQLite, logs, or Git. Existing requests may finish with their current snapshot if credentials are cleared while they are in progress.</p>{integrationMessage && <p className="message">{integrationMessage}</p>}</section><section className="content-grid"><div className="panel"><div className="panel-heading"><div><h3>Jira Cloud</h3><p>{jiraHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveJiraSession}><label>Jira base URL<input type="url" value={jiraBaseUrl} onChange={(event) => setJiraBaseUrl(event.target.value)} placeholder="https://your-domain.atlassian.net" autoComplete="off" required/></label><label>Board URL (optional)<input type="url" value={jiraBoardUrl} onChange={(event) => setJiraBoardUrl(event.target.value)} placeholder="https://your-domain.atlassian.net/jira/software/projects/KEY/boards/1" autoComplete="off"/></label><label>Account email<input type="email" value={jiraEmail} onChange={(event) => setJiraEmail(event.target.value)} autoComplete="off" required/></label><label>API token<input type="password" value={jiraApiToken} onChange={(event) => setJiraApiToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save Jira session</button><button className="secondary" type="button" onClick={() => void clearJiraSession()}>Clear Jira session</button></form></div><div className="panel"><div className="panel-heading"><div><h3>GitLab</h3><p>{gitlabIntegrationHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveGitLabSession}><label>GitLab instance URL<input type="url" value={gitlabBaseUrl} onChange={(event) => setGitlabBaseUrl(event.target.value)} placeholder="https://gitlab.example.com" autoComplete="off" required/></label><label>Personal access token<input type="password" value={gitlabToken} onChange={(event) => setGitlabToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save GitLab session</button><button className="secondary" type="button" onClick={() => void clearGitLabSession()}>Clear GitLab session</button></form></div><div className="panel"><div className="panel-heading"><div><h3>GitHub</h3><p>{githubIntegrationHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveGitHubSession}><label>Personal access token<input type="password" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save GitHub session</button><button className="secondary" type="button" onClick={() => void clearGitHubSession()}>Clear GitHub session</button></form></div></section></section>;
+    if (activeView === 'settings') return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Integrations</h2><p>Session-only credentials stay in local process memory and clear when the backend stops.</p></div><Settings size={20}/></div><p className="notice">DevOrbit never writes these values to `.env`, SQLite, logs, or Git. Existing requests may finish with their current snapshot if credentials are cleared while they are in progress.</p>{integrationMessage && <p className="message">{integrationMessage}</p>}</section><section className="content-grid"><div className="panel"><div className="panel-heading"><div><h3>Jira Cloud</h3><p>{jiraHealth?.configured ? 'Connected with Atlassian OAuth' : 'Not connected'}</p></div></div><form className="provider-form" onSubmit={startJiraOAuth}><label>Atlassian OAuth client ID<input value={jiraClientId} onChange={(event) => setJiraClientId(event.target.value)} autoComplete="off" required/></label><label>Atlassian OAuth client secret<input type="password" value={jiraClientSecret} onChange={(event) => setJiraClientSecret(event.target.value)} autoComplete="off" required/></label><label>Board URL (optional)<input type="url" value={jiraBoardUrl} onChange={(event) => setJiraBoardUrl(event.target.value)} placeholder="https://your-domain.atlassian.net/jira/software/projects/KEY/boards/1" autoComplete="off"/></label><p className="oauth-note">Register this exact callback URI in your Atlassian OAuth app: <code>http://127.0.0.1:8765/api/v1/integrations/jira/oauth/callback</code></p><button className="primary" type="submit" disabled={jiraOAuthStatus?.status === 'pending'}>{jiraOAuthStatus?.status === 'pending' ? 'Waiting for Atlassian authorization…' : 'Connect Jira with Atlassian'}</button><button className="secondary" type="button" onClick={() => void clearJiraSession()}>Clear Jira session</button></form>{jiraOAuthStatus?.status === 'site_selection_required' && <div className="oauth-sites"><strong>Select the authorized Jira site</strong>{jiraOAuthStatus.resources.map((resource) => <button className="secondary" key={resource.cloud_id} onClick={() => void selectJiraOAuthSite(resource.cloud_id)}>{resource.name}</button>)}</div>}</div><div className="panel"><div className="panel-heading"><div><h3>GitLab</h3><p>{gitlabIntegrationHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveGitLabSession}><label>GitLab instance URL<input type="url" value={gitlabBaseUrl} onChange={(event) => setGitlabBaseUrl(event.target.value)} placeholder="https://gitlab.example.com" autoComplete="off" required/></label><label>Personal access token<input type="password" value={gitlabToken} onChange={(event) => setGitlabToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save GitLab session</button><button className="secondary" type="button" onClick={() => void clearGitLabSession()}>Clear GitLab session</button></form></div><div className="panel"><div className="panel-heading"><div><h3>GitHub</h3><p>{githubIntegrationHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveGitHubSession}><label>Personal access token<input type="password" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save GitHub session</button><button className="secondary" type="button" onClick={() => void clearGitHubSession()}>Clear GitHub session</button></form></div></section></section>;
     return <section className="view-stack"><section className="welcome"><div><span className="eyebrow light">YOUR ENGINEERING COMMAND CENTER</span><h2>Build smarter. Ship confidently.</h2><p>Manage repositories, understand work and keep AI usage within your monthly budget.</p></div><div className="welcome-icon"><Bot size={54}/></div></section><section className="stats"><button className="stat-card stat-link" onClick={() => selectView('projects')}><div className="stat-icon blue"><FolderGit2/></div><span>Registered projects</span><strong>{projects.length}</strong><small>Browse repositories</small></button><button className="stat-card stat-link" onClick={() => selectView('budget')}><div className="stat-icon purple"><Activity/></div><span>AI providers tracked</span><strong>{budgets.length}</strong><small>Configure allowances</small></button><button className="stat-card stat-link" onClick={() => selectView('budget')}><div className="stat-icon green"><ShieldCheck/></div><span>DevOrbit usage cap</span><strong>{capPercentage}%</strong><small>Open budget guard</small></button></section>{projects.length === 0 && <section className="panel dashboard-empty"><FolderGit2 size={24}/><div><strong>No repositories yet</strong><p>Register or browse repositories from the Projects & Repositories workspace.</p></div><button className="secondary" onClick={() => selectView('projects')}>Open projects</button></section>}<section className="panel"><div className="panel-heading"><div><h3>Workspace shortcuts</h3><p>Choose a workflow to continue.</p></div></div><div className="module-grid">{NAV_ITEMS.filter((item) => item.id !== 'dashboard').map(({ id, label, Icon, badge }) => <button className="module-tile module-button" key={id} onClick={() => selectView(id)}><Icon size={20}/><strong>{label}</strong><small>{badge ?? 'Open workspace'}</small></button>)}</div></section></section>;
   }
 

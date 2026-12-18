@@ -17,7 +17,7 @@
 
 ## Configuration needed
 
-- Jira: configure the Jira Cloud base URL, board URL, account email and API token in Settings → Integrations for the active session.
+- Jira: configure the Atlassian OAuth 3LO client ID/client secret and optional board URL in Settings → Integrations, then complete browser consent for the active session.
 - GitHub PR review: configure a GitHub token with repository pull-request read access in Settings → Integrations.
 - GitLab MR review: configure the GitLab instance root and a token with project merge-request read access in Settings → Integrations.
 - Login-backed AI: Codex CLI or Cursor Agent CLI installed and authenticated locally. DevOrbit records one request per generation because these CLIs do not expose provider token telemetry.

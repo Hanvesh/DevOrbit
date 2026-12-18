@@ -170,7 +170,7 @@ Long-running tasks will use task IDs and status/progress endpoints. Do not block
 
 ## v0.3 engineering integrations
 
-- Jira Cloud adapter reads issue metadata using API token authentication; credentials are environment-only.
+- Jira Cloud adapter reads issue metadata through Atlassian OAuth 2.0 (3LO) session authorization. Client credentials, access tokens, and cloud IDs are session-only.
 - GitHub PR and GitLab MR adapters read request metadata and changed-file patches. AI review is advisory and remote write actions are intentionally absent.
 - Repository test inventory scans supported source extensions and conventional test paths. Test generation runs through the shared AI execution/budget service; writes are opt-in and no-overwrite.
 - Test runner detects a supported project test command (Gradle, Maven, pytest, npm, Go, .NET) and enforces a timeout.

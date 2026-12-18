@@ -1,9 +1,18 @@
+from datetime import timedelta
+from pathlib import Path
+import re
+import secrets
+from urllib.parse import urlencode
+import webbrowser
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
-from app.schemas.integrations import GitHubSessionUpdate, GitLabSessionUpdate, JiraSessionUpdate
+from app.schemas.integrations import GitHubSessionUpdate, GitLabSessionUpdate, JiraOAuthSiteSelection, JiraOAuthStart
 from app.schemas.projects import ProjectCreate, ProjectRead
 from app.schemas.budget import ProviderLimitCreate, ReservationCreate, ReconcileRequest, BudgetPolicyUpdate, LocalGenerateRequest, PaidGenerateRequest
 from app.services.projects.service import create_project, list_projects, get_project, ProjectError
@@ -17,13 +26,11 @@ from app.ai.execution import AIExecutionService
 from app.ai.budget import reserve_budget, reconcile_budget, budget_summary, BudgetExceeded, get_budget_policy, update_budget_policy
 from app.schemas.budget import JiraExplainRequest, MergeRequestReviewRequest, TestGenerationRequest, DatabaseInspectRequest, DatabaseQueryRequest, ReadonlySqlRequest, TestRunRequest
 from app.integrations.jira import JiraClient, IntegrationConfigurationError, IntegrationError, configured_jira_board_url
-from app.integrations.session import GitHubSessionConfig, GitLabSessionConfig, JiraSessionConfig, integration_session
+from app.integrations.session import GitHubSessionConfig, GitLabSessionConfig, JiraOAuthAttempt, JiraOAuthResource, JiraOAuthSession, integration_session, utc_now
 from app.integrations.merge_requests import MergeRequestClient, ReviewConfigurationError, ReviewRequestError
 from app.services.testing.repository_tests import scan_repository, read_sources, repository_test_context
 from app.services.testing.test_runner import run_repository_tests
 from app.services.database.sqlite_copilot import inspect_sqlite, execute_readonly_sql
-from pathlib import Path
-import re
 
 router = APIRouter()
 
@@ -261,6 +268,13 @@ def _safe_db_path(project_path: str, database_path: str) -> str:
     return str(target)
 
 
+JIRA_OAUTH_REDIRECT_URI = "http://127.0.0.1:8765/api/v1/integrations/jira/oauth/callback"
+JIRA_OAUTH_SCOPE = "read:jira-work read:jira-user"
+JIRA_OAUTH_AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
+JIRA_OAUTH_TOKEN_URL = "https://auth.atlassian.com/oauth/token"
+JIRA_OAUTH_RESOURCES_URL = "https://api.atlassian.com/oauth/token/accessible-resources"
+
+
 async def _session_payload(request: Request, schema):
     """Validate secret-bearing input without returning submitted values on errors."""
     try:
@@ -270,16 +284,32 @@ async def _session_payload(request: Request, schema):
         raise HTTPException(status_code=400, detail="Invalid integration configuration") from None
 
 
+def _oauth_attempt_body(attempt: JiraOAuthAttempt | None = None) -> dict:
+    attempt = attempt if attempt is not None else integration_session.snapshot().jira_attempt
+    if attempt is None:
+        return {"status": "disconnected", "redirect_uri": JIRA_OAUTH_REDIRECT_URI}
+    if attempt.status == "pending" and attempt.expires_at <= utc_now():
+        attempt = JiraOAuthAttempt(**{**attempt.__dict__, "status": "expired", "error": "Authorization timed out"})
+        integration_session.update_jira_attempt(attempt)
+    return {
+        "status": attempt.status,
+        "attempt_id": attempt.attempt_id,
+        "redirect_uri": JIRA_OAUTH_REDIRECT_URI,
+        "resources": [{"cloud_id": resource.cloud_id, "name": resource.name, "site_url": resource.site_url} for resource in attempt.resources],
+        "error": attempt.error,
+    }
+
+
 def _jira_health_body() -> dict:
     config = integration_session.snapshot().jira
     client = JiraClient(session_config=config)
     return {
         "provider": "jira-cloud",
         "configured": client.configured,
-        "base_url": client.base_url or None,
+        "site_url": config.site_url if config else None,
         "board_url": configured_jira_board_url(config),
-        "email_configured": bool(client.email),
-        "api_token_configured": bool(client.token),
+        "cloud_id_configured": bool(config),
+        "auth_method": "atlassian_oauth_3lo",
         "storage": "session_only",
     }
 
@@ -289,15 +319,83 @@ def jira_health():
     return _jira_health_body()
 
 
-@router.put("/integrations/jira/session")
-async def configure_jira_session(request: Request):
-    payload = await _session_payload(request, JiraSessionUpdate)
-    integration_session.set_jira(JiraSessionConfig(
-        base_url=payload.base_url,
+@router.get("/integrations/jira/oauth/status")
+def jira_oauth_status():
+    return _oauth_attempt_body()
+
+
+@router.post("/integrations/jira/oauth/start")
+async def start_jira_oauth(request: Request):
+    payload = await _session_payload(request, JiraOAuthStart)
+    now = utc_now()
+    attempt = JiraOAuthAttempt(
+        attempt_id=secrets.token_urlsafe(24),
+        state=secrets.token_urlsafe(32),
+        client_id=payload.client_id,
+        client_secret=payload.client_secret.get_secret_value(),
         board_url=payload.board_url,
-        email=payload.email,
-        api_token=payload.api_token.get_secret_value(),
-    ))
+        redirect_uri=JIRA_OAUTH_REDIRECT_URI,
+        created_at=now,
+        expires_at=now + timedelta(minutes=10),
+    )
+    integration_session.set_jira_attempt(attempt)
+    authorization_url = f"{JIRA_OAUTH_AUTHORIZE_URL}?{urlencode({'audience': 'api.atlassian.com', 'client_id': attempt.client_id, 'scope': JIRA_OAUTH_SCOPE, 'redirect_uri': attempt.redirect_uri, 'state': attempt.state, 'response_type': 'code', 'prompt': 'consent'})}"
+    webbrowser.open(authorization_url, new=2)
+    return _oauth_attempt_body(attempt)
+
+
+@router.get("/integrations/jira/oauth/callback", response_class=HTMLResponse)
+async def complete_jira_oauth_callback(request: Request):
+    query = request.query_params
+    state = query.get("state")
+    code = query.get("code")
+    attempt = integration_session.snapshot().jira_attempt
+    if attempt is None or attempt.status != "pending" or attempt.expires_at <= utc_now() or not state or not secrets.compare_digest(state, attempt.state):
+        return HTMLResponse("<h1>Jira authorization could not be completed.</h1><p>Return to DevOrbit and try again.</p>", status_code=400)
+    if query.get("error") or not code:
+        integration_session.update_jira_attempt(JiraOAuthAttempt(**{**attempt.__dict__, "status": "failed", "error": "Atlassian authorization was cancelled or denied"}))
+        return HTMLResponse("<h1>Jira authorization was not completed.</h1><p>You can close this window and return to DevOrbit.</p>", status_code=400)
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            token_response = await client.post(JIRA_OAUTH_TOKEN_URL, json={"grant_type": "authorization_code", "client_id": attempt.client_id, "client_secret": attempt.client_secret, "code": code, "redirect_uri": attempt.redirect_uri})
+            token_response.raise_for_status()
+            token_data = token_response.json()
+            access_token = token_data.get("access_token")
+            expires_in = int(token_data.get("expires_in", 0))
+            if not access_token or expires_in <= 0:
+                raise ValueError("missing OAuth access token")
+            resources_response = await client.get(JIRA_OAUTH_RESOURCES_URL, headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"})
+            resources_response.raise_for_status()
+            resources_data = resources_response.json()
+    except (httpx.HTTPError, ValueError, TypeError):
+        integration_session.update_jira_attempt(JiraOAuthAttempt(**{**attempt.__dict__, "status": "failed", "error": "Atlassian token exchange failed"}))
+        return HTMLResponse("<h1>Jira authorization could not be completed.</h1><p>Return to DevOrbit and try again.</p>", status_code=400)
+    resources = tuple(JiraOAuthResource(cloud_id=item.get("id", ""), name=item.get("name") or item.get("url") or "Atlassian site", site_url=(item.get("url") or "").rstrip("/")) for item in resources_data if item.get("id") and item.get("url", "").startswith("https://"))
+    if not resources:
+        integration_session.update_jira_attempt(JiraOAuthAttempt(**{**attempt.__dict__, "status": "failed", "error": "No authorized Jira sites were returned by Atlassian"}))
+        return HTMLResponse("<h1>Jira authorization could not be completed.</h1><p>No authorized Jira sites were available. Return to DevOrbit and try again.</p>", status_code=400)
+    matching_resources = tuple(resource for resource in resources if attempt.board_url and urlparse(resource.site_url).hostname == urlparse(attempt.board_url).hostname)
+    selected = matching_resources[0] if len(matching_resources) == 1 else resources[0] if len(resources) == 1 else None
+    updated = JiraOAuthAttempt(**{**attempt.__dict__, "access_token": access_token, "token_expires_at": utc_now() + timedelta(seconds=expires_in), "resources": resources, "status": "site_selection_required" if selected is None else "authorized"})
+    if selected is None:
+        integration_session.update_jira_attempt(updated)
+        return HTMLResponse("<h1>Select a Jira site in DevOrbit.</h1><p>You can close this window and return to DevOrbit.</p>")
+    board_url = attempt.board_url if not attempt.board_url or urlparse(attempt.board_url).hostname == urlparse(selected.site_url).hostname else None
+    integration_session.set_jira(JiraOAuthSession(site_url=selected.site_url, cloud_id=selected.cloud_id, board_url=board_url, access_token=access_token, expires_at=updated.token_expires_at))
+    return HTMLResponse("<h1>Jira connected.</h1><p>You can close this window and return to DevOrbit.</p>")
+
+
+@router.put("/integrations/jira/oauth/{attempt_id}/site")
+async def select_jira_oauth_site(attempt_id: str, request: Request):
+    payload = await _session_payload(request, JiraOAuthSiteSelection)
+    attempt = integration_session.snapshot().jira_attempt
+    if attempt is None or attempt.attempt_id != attempt_id or attempt.status != "site_selection_required" or not attempt.access_token or not attempt.token_expires_at:
+        raise HTTPException(status_code=400, detail="Jira authorization is not awaiting site selection")
+    selected = next((resource for resource in attempt.resources if resource.cloud_id == payload.cloud_id), None)
+    if selected is None:
+        raise HTTPException(status_code=400, detail="Invalid Jira site selection")
+    board_url = attempt.board_url if not attempt.board_url or urlparse(attempt.board_url).hostname == urlparse(selected.site_url).hostname else None
+    integration_session.set_jira(JiraOAuthSession(site_url=selected.site_url, cloud_id=selected.cloud_id, board_url=board_url, access_token=attempt.access_token, expires_at=attempt.token_expires_at))
     return _jira_health_body()
 
 

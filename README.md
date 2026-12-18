@@ -138,7 +138,13 @@ curl -X POST http://127.0.0.1:8765/api/v1/ai/budget/reservations/RESERVATION_ID/
 
 ### Jira Cloud
 
-Open **Settings → Integrations → Jira Cloud** in the desktop app and enter the Jira base URL, board URL, account email, and API token. The credentials are sent only to the loopback backend, remain in process memory, and are cleared when DevOrbit stops. They are not written to `.env`, SQLite, logs, or Git.
+Open **Settings → Integrations → Jira Cloud** and enter the Atlassian OAuth 3LO client ID, client secret, and optional board URL. Select **Connect Jira with Atlassian** to authorize in the browser. Register this exact callback URI in the Atlassian developer console first:
+
+```text
+http://127.0.0.1:8765/api/v1/integrations/jira/oauth/callback
+```
+
+DevOrbit uses the OAuth authorization-code flow, resolves an authorized Jira site through Atlassian, and keeps the client secret, access token, and cloud ID in process memory only. They are cleared when DevOrbit stops and are never written to `.env`, SQLite, logs, or Git. Access-token renewal is intentionally not implemented for the session-only flow, so reconnect when an OAuth session expires.
 
 - `GET /api/v1/integrations/jira/health`
 - `POST /api/v1/integrations/jira/issues/explain` with `{"issue_key":"DEV-123","provider":"local"}`

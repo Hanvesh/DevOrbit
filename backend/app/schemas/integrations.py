@@ -1,6 +1,6 @@
 from urllib.parse import urlparse, urlunparse
 
-from pydantic import BaseModel, ConfigDict, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
 
 
 def _https_url(value: str, *, allow_query: bool = False) -> str:
@@ -21,16 +21,24 @@ class _SessionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class JiraSessionUpdate(_SessionInput):
-    base_url: str
+class JiraOAuthStart(_SessionInput):
+    client_id: str
+    client_secret: SecretStr
     board_url: str | None = None
-    email: str
-    api_token: SecretStr
 
-    @field_validator("base_url")
+    @field_validator("client_id")
     @classmethod
-    def validate_base_url(cls, value: str) -> str:
-        return _https_url(value)
+    def validate_client_id(cls, value: str) -> str:
+        if not value.strip() or len(value) > 1000:
+            raise ValueError("invalid client id")
+        return value.strip()
+
+    @field_validator("client_secret")
+    @classmethod
+    def validate_client_secret(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip() or len(value.get_secret_value()) > 2000:
+            raise ValueError("invalid client secret")
+        return value
 
     @field_validator("board_url")
     @classmethod
@@ -42,25 +50,16 @@ class JiraSessionUpdate(_SessionInput):
             raise ValueError("invalid Jira board URL")
         return board_url
 
-    @field_validator("email")
+
+class JiraOAuthSiteSelection(_SessionInput):
+    cloud_id: str
+
+    @field_validator("cloud_id")
     @classmethod
-    def validate_email(cls, value: str) -> str:
-        if not value.strip() or len(value) > 320:
-            raise ValueError("invalid email")
+    def validate_cloud_id(cls, value: str) -> str:
+        if not value.strip() or len(value) > 200:
+            raise ValueError("invalid cloud id")
         return value.strip()
-
-    @field_validator("api_token")
-    @classmethod
-    def validate_api_token(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().strip() or len(value.get_secret_value()) > 2000:
-            raise ValueError("invalid token")
-        return value
-
-    @model_validator(mode="after")
-    def validate_board_tenant(self) -> "JiraSessionUpdate":
-        if self.board_url and urlparse(self.board_url).hostname != urlparse(self.base_url).hostname:
-            raise ValueError("invalid Jira board URL")
-        return self
 
 
 class GitHubSessionUpdate(_SessionInput):

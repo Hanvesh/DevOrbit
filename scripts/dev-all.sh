@@ -31,7 +31,7 @@ if [[ ! -d .venv ]]; then
 fi
 . .venv/bin/activate
 python -m pip install -e ".[dev]"
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8765 &
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8765 --no-access-log &
 BACKEND_PID=$!
 
 for _ in $(seq 1 40); do
