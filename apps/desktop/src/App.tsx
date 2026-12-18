@@ -17,6 +17,9 @@ type JiraOAuthStatus = { status: string; attempt_id?: string; redirect_uri: stri
 type IntegrationHealth = { configured: boolean; token_configured?: boolean; base_url?: string | null; storage?: string };
 type ProjectGroup = { folder: string; projects: Project[] };
 type RemoteMetadata = { provider_type: 'github' | 'gitlab' | null; repository: string | null };
+type ReviewFinding = { severity: string; file: string; category: string; evidence: string; impact: string; fix: string };
+type ReviewFile = { path: string; status?: string; additions?: number; deletions?: number };
+type ReviewResult = { merge_request: { provider: string; repository: string; number: number; title?: string; state?: string; url?: string; base?: string; head?: string; files: ReviewFile[] }; review: string; review_data?: { summary: string; findings: ReviewFinding[] }; usage_source: string };
 type ActionPhase = 'running' | 'succeeded' | 'failed';
 type ActionEvent = { id: string; action: string; context: string; phase: ActionPhase; startedAt: number; finishedAt?: number; summary?: string };
 
@@ -95,6 +98,7 @@ export default function App() {
   const [databasePath, setDatabasePath] = useState('');
   const [databaseQuestion, setDatabaseQuestion] = useState('');
   const [engineeringOutput, setEngineeringOutput] = useState('');
+  const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
   const [engineeringBusy, setEngineeringBusy] = useState(false);
   const [activity, setActivity] = useState<ActionEvent[]>([]);
   const [writeTests, setWriteTests] = useState(false);
@@ -461,6 +465,7 @@ export default function App() {
       return;
     }
     const actionId = beginAction(label, `POST /api/v1${endpoint.replace('{project}', selectedProject || '…')}`);
+    if (endpoint.includes('/merge-requests/review')) setReviewResult(null);
     setEngineeringBusy(true); setEngineeringOutput(`${label}…`);
     try {
       const response = await fetch(`${API}/api/v1${endpoint.replace('{project}', selectedProject)}`, {
@@ -468,7 +473,12 @@ export default function App() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail ?? `${label} failed`);
-      setEngineeringOutput(JSON.stringify(data, null, 2));
+      if (endpoint.includes('/merge-requests/review') && data.merge_request) {
+        setReviewResult(data as ReviewResult);
+        setEngineeringOutput('');
+      } else {
+        setEngineeringOutput(JSON.stringify(data, null, 2));
+      }
       completeAction(actionId, 'succeeded', 'The backend completed the request. Select the latest output below for details.');
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Unexpected error';
@@ -524,11 +534,18 @@ export default function App() {
     </section></section>;
   }
 
+  function renderReviewResult() {
+    if (!reviewResult) return output;
+    const mr = reviewResult.merge_request;
+    const findings = reviewResult.review_data?.findings ?? [];
+    return <section className="review-results"><div className="panel-heading"><div><h3>Review result</h3><p>{reviewResult.review_data?.summary || 'Review completed.'}</p></div>{mr.url && <a className="secondary" href={mr.url} target="_blank" rel="noreferrer noopener">Open remote review <ExternalLink size={14}/></a>}</div><div className="review-metadata"><span><strong>Provider</strong>{mr.provider}</span><span><strong>Repository</strong>{mr.repository}</span><span><strong>Request</strong>#{mr.number}</span><span><strong>State</strong>{mr.state || 'Unknown'}</span><span><strong>Branches</strong>{mr.head || 'Unknown'} → {mr.base || 'Unknown'}</span></div><h4>Actionable findings</h4>{findings.length === 0 ? <p className="notice">No structured actionable findings were returned. Review the raw provider output below.</p> : <div className="table-wrap"><table><thead><tr><th>Severity</th><th>File</th><th>Category</th><th>Evidence</th><th>Impact</th><th>Recommended fix</th></tr></thead><tbody>{findings.map((finding, index) => <tr key={`${finding.file}-${index}`}><td><span className={`severity ${finding.severity.toLowerCase()}`}>{finding.severity || 'Unspecified'}</span></td><td>{finding.file || 'Unknown'}</td><td>{finding.category || 'Unspecified'}</td><td>{finding.evidence || 'Not provided'}</td><td>{finding.impact || 'Not provided'}</td><td>{finding.fix || 'Not provided'}</td></tr>)}</tbody></table></div>}<h4>Changed files</h4><div className="table-wrap"><table><thead><tr><th>Path</th><th>Status</th><th>Additions</th><th>Deletions</th></tr></thead><tbody>{mr.files.map((file, index) => <tr key={`${file.path}-${index}`}><td>{file.path}</td><td>{file.status || 'Changed'}</td><td>{file.additions ?? '—'}</td><td>{file.deletions ?? '—'}</td></tr>)}</tbody></table></div><details className="raw-review"><summary>Show raw provider review</summary><pre>{reviewResult.review}</pre></details></section>;
+  }
+
   function renderReviews() {
     const repositoryIssue = reviewRepositoryIssue();
     return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Code Review & MRs</h2><p>Select a registered project to prefill its supported Git remote, or enter a canonical repository path.</p></div><GitPullRequest size={20}/></div>{providerSelector}
       <div className="review-status"><strong>{mrProvider === 'github' ? 'GitHub PR' : 'GitLab MR'} integration</strong><span className={reviewHealth?.configured ? 'configured' : 'unconfigured'}>{reviewHealth?.configured ? 'Configured for this session' : 'Configure this integration in Settings → Integrations'}</span></div>
-      <div className="provider-form"><label>Repository type<select value={mrProvider} onChange={(event) => changeReviewProvider(event.target.value as 'github' | 'gitlab')}><option value="github">GitHub PR</option><option value="gitlab">GitLab MR</option></select></label><label>Repository<input value={mrRepository} onChange={(event) => setMrRepository(event.target.value)} placeholder={mrProvider === 'github' ? 'owner/repository or https://github.com/owner/repository' : 'group/project or your configured GitLab URL'}/></label><label>PR / MR number<input value={mrNumber} onChange={(event) => setMrNumber(event.target.value)} type="number" min="1"/></label>{reviewProjectHint && <p className="review-hint">{reviewProjectHint}</p>}{repositoryIssue && <p className="review-error">{repositoryIssue}</p>}<button className="secondary" disabled={engineeringBusy || !mrRepository.trim() || !mrNumber || Boolean(repositoryIssue)} onClick={() => void runEngineering('/integrations/merge-requests/review', { provider_type: mrProvider, repository: mrRepository, number: Number(mrNumber), provider: aiProvider, task_id: `${mrProvider}-${mrNumber}` }, 'Reviewing merge request')}>Review changes</button></div>{output}
+      <div className="provider-form"><label>Repository type<select value={mrProvider} onChange={(event) => changeReviewProvider(event.target.value as 'github' | 'gitlab')}><option value="github">GitHub PR</option><option value="gitlab">GitLab MR</option></select></label><label>Repository<input value={mrRepository} onChange={(event) => setMrRepository(event.target.value)} placeholder={mrProvider === 'github' ? 'owner/repository or https://github.com/owner/repository' : 'group/project or your configured GitLab URL'}/></label><label>PR / MR number<input value={mrNumber} onChange={(event) => setMrNumber(event.target.value)} type="number" min="1"/></label>{reviewProjectHint && <p className="review-hint">{reviewProjectHint}</p>}{repositoryIssue && <p className="review-error">{repositoryIssue}</p>}<button className="secondary" disabled={engineeringBusy || !mrRepository.trim() || !mrNumber || Boolean(repositoryIssue)} onClick={() => void runEngineering('/integrations/merge-requests/review', { provider_type: mrProvider, repository: mrRepository, number: Number(mrNumber), provider: aiProvider, task_id: `${mrProvider}-${mrNumber}` }, 'Reviewing merge request')}>Review changes</button></div>{renderReviewResult()}
     </section></section>;
   }
 

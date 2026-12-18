@@ -52,8 +52,17 @@ cd backend
 .venv/bin/python -m pytest -q --cov=app --cov-report=term-missing
 ```
 
-## Run the integrated desktop development environment
-From the repository root, run `./scripts/dev-all.sh`. It creates/uses the backend virtual environment, starts FastAPI on localhost, installs frontend dependencies and launches Tauri. Stop the desktop process to stop the backend.
+## Start the integrated desktop app
+
+From the repository root, this single command creates/uses the Python virtual environment, starts FastAPI on `127.0.0.1:8765`, verifies local health, starts Vite on `127.0.0.1:5173`, and launches the Tauri desktop window:
+
+```bash
+./scripts/dev-all.sh
+```
+
+Requirements for the native Linux app: Python 3.12+, Node.js 20+, Rust/Cargo, and the Tauri Linux system packages documented in this repository. The launcher refuses to start a second DevOrbit session when ports `8765` or `5173` are already in use. Close the existing desktop window/session first.
+
+After startup, open **Settings → Integrations** to configure session-only GitHub, GitLab, and Jira OAuth connections. These credentials clear when the backend stops. Use **Code Review & MRs** to select a local repository, confirm its provider, enter the PR/MR number, and view the review in structured findings and changed-files tables.
 
 For frontend-only development, run:
 ```bash
