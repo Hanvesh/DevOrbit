@@ -3,8 +3,8 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from app.core.config import settings
 from app.integrations.jira import IntegrationError
+from app.integrations.session import GitHubSessionConfig, GitLabSessionConfig, integration_session
 
 
 class ReviewRequestError(IntegrationError):
@@ -81,10 +81,15 @@ def normalize_repository_reference(provider_type: str, raw_repository: str, gitl
 
 
 class MergeRequestClient:
-    def __init__(self, github_token=None, gitlab_token=None, gitlab_base_url=None, transport=None):
-        self.github_token = github_token if github_token is not None else settings.github_token
-        self.gitlab_token = gitlab_token if gitlab_token is not None else settings.gitlab_token
-        self.gitlab_base_url = (gitlab_base_url if gitlab_base_url is not None else settings.gitlab_base_url).rstrip("/")
+    def __init__(self, github_token=None, gitlab_token=None, gitlab_base_url=None, transport=None,
+                 github_session: GitHubSessionConfig | None = None,
+                 gitlab_session: GitLabSessionConfig | None = None):
+        session = integration_session.snapshot()
+        github = github_session if github_session is not None else session.github
+        gitlab = gitlab_session if gitlab_session is not None else session.gitlab
+        self.github_token = github_token if github_token is not None else (github.token if github else "")
+        self.gitlab_token = gitlab_token if gitlab_token is not None else (gitlab.token if gitlab else "")
+        self.gitlab_base_url = (gitlab_base_url if gitlab_base_url is not None else (gitlab.base_url if gitlab else "")).rstrip("/")
         self.transport = transport
 
     async def github_pr(self, repo: str, number: int):

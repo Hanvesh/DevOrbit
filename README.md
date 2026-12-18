@@ -137,31 +137,17 @@ curl -X POST http://127.0.0.1:8765/api/v1/ai/budget/reservations/RESERVATION_ID/
 ## Engineering workflows (v0.3)
 
 ### Jira Cloud
-Set these environment variables in `backend/.env` (copy from `.env.example`):
 
-```env
-DEVORBIT_JIRA_BASE_URL=https://your-domain.atlassian.net
-# Optional board URL shown in the desktop Jira workspace. It must use the same tenant.
-DEVORBIT_JIRA_BOARD_URL=https://your-domain.atlassian.net/jira/software/projects/PROJECT/boards/1
-DEVORBIT_JIRA_EMAIL=you@example.com
-DEVORBIT_JIRA_API_TOKEN=your-jira-api-token
-```
+Open **Settings → Integrations → Jira Cloud** in the desktop app and enter the Jira base URL, board URL, account email, and API token. The credentials are sent only to the loopback backend, remain in process memory, and are cleared when DevOrbit stops. They are not written to `.env`, SQLite, logs, or Git.
 
 - `GET /api/v1/integrations/jira/health`
 - `POST /api/v1/integrations/jira/issues/explain` with `{"issue_key":"DEV-123","provider":"local"}`
 
-Jira credentials remain in environment configuration and are not persisted to SQLite. `DEVORBIT_JIRA_BOARD_URL` is display-only metadata: the Jira workspace exposes it as an external link after validating that it is HTTPS, has no embedded credentials, and belongs to the configured Jira tenant.
-
 ### GitHub PR and GitLab MR review
 
-```env
-DEVORBIT_GITHUB_TOKEN=your-github-token
-# GitLab instance root only; the backend adds /api/v4 itself.
-DEVORBIT_GITLAB_BASE_URL=https://gitlab.com
-DEVORBIT_GITLAB_TOKEN=your-gitlab-token
-```
+Open **Settings → Integrations** and configure GitHub and/or GitLab for the current DevOrbit session. For GitLab, use the instance root, without `/api/v4`, and a token with the minimum project merge-request read access. For GitHub, use a token with repository pull-request read access.
 
-The GitLab integration authenticates with `DEVORBIT_GITLAB_TOKEN`; it does not use a Git `user.name` or password. The desktop app deliberately never displays the token. It only reports whether the backend loaded a non-empty token through `GET /api/v1/integrations/gitlab/health`. For a self-managed GitLab instance, set the base URL to the instance root, without `/api/v4`. Use a token with the minimum read access required for the target project and merge request. The launcher prints `GitLab token configured: yes` or `no` without exposing the value.
+The desktop app never displays a token. Its health status reports only whether the corresponding session configuration is active. Restarting the backend or desktop launcher clears all integration credentials.
 
 Use `POST /api/v1/integrations/merge-requests/review` with one of:
 

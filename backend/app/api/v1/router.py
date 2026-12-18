@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.schemas.integrations import GitHubSessionUpdate, GitLabSessionUpdate, JiraSessionUpdate
 from app.schemas.projects import ProjectCreate, ProjectRead
 from app.schemas.budget import ProviderLimitCreate, ReservationCreate, ReconcileRequest, BudgetPolicyUpdate, LocalGenerateRequest, PaidGenerateRequest
 from app.services.projects.service import create_project, list_projects, get_project, ProjectError
@@ -15,13 +17,13 @@ from app.ai.execution import AIExecutionService
 from app.ai.budget import reserve_budget, reconcile_budget, budget_summary, BudgetExceeded, get_budget_policy, update_budget_policy
 from app.schemas.budget import JiraExplainRequest, MergeRequestReviewRequest, TestGenerationRequest, DatabaseInspectRequest, DatabaseQueryRequest, ReadonlySqlRequest, TestRunRequest
 from app.integrations.jira import JiraClient, IntegrationConfigurationError, IntegrationError, configured_jira_board_url
+from app.integrations.session import GitHubSessionConfig, GitLabSessionConfig, JiraSessionConfig, integration_session
 from app.integrations.merge_requests import MergeRequestClient, ReviewConfigurationError, ReviewRequestError
 from app.services.testing.repository_tests import scan_repository, read_sources, repository_test_context
 from app.services.testing.test_runner import run_repository_tests
 from app.services.database.sqlite_copilot import inspect_sqlite, execute_readonly_sql
 from pathlib import Path
 import re
-from app.core.config import settings
 
 router = APIRouter()
 
@@ -259,23 +261,56 @@ def _safe_db_path(project_path: str, database_path: str) -> str:
     return str(target)
 
 
-@router.get("/integrations/jira/health")
-def jira_health():
-    client = JiraClient()
+async def _session_payload(request: Request, schema):
+    """Validate secret-bearing input without returning submitted values on errors."""
+    try:
+        body = await request.json()
+        return schema.model_validate(body)
+    except (ValueError, ValidationError):
+        raise HTTPException(status_code=400, detail="Invalid integration configuration") from None
+
+
+def _jira_health_body() -> dict:
+    config = integration_session.snapshot().jira
+    client = JiraClient(session_config=config)
     return {
         "provider": "jira-cloud",
         "configured": client.configured,
         "base_url": client.base_url or None,
-        "board_url": configured_jira_board_url(),
+        "board_url": configured_jira_board_url(config),
         "email_configured": bool(client.email),
         "api_token_configured": bool(client.token),
+        "storage": "session_only",
     }
+
+
+@router.get("/integrations/jira/health")
+def jira_health():
+    return _jira_health_body()
+
+
+@router.put("/integrations/jira/session")
+async def configure_jira_session(request: Request):
+    payload = await _session_payload(request, JiraSessionUpdate)
+    integration_session.set_jira(JiraSessionConfig(
+        base_url=payload.base_url,
+        board_url=payload.board_url,
+        email=payload.email,
+        api_token=payload.api_token.get_secret_value(),
+    ))
+    return _jira_health_body()
+
+
+@router.delete("/integrations/jira/session", status_code=204)
+def clear_jira_session():
+    integration_session.clear_jira()
+    return Response(status_code=204)
 
 
 @router.post("/integrations/jira/issues/explain")
 async def explain_jira_issue(payload: JiraExplainRequest, db: Session = Depends(get_db)):
     try:
-        issue = await JiraClient().get_issue(payload.issue_key)
+        issue = await JiraClient(session_config=integration_session.snapshot().jira).get_issue(payload.issue_key)
     except IntegrationConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except IntegrationError as exc:
@@ -288,23 +323,62 @@ async def explain_jira_issue(payload: JiraExplainRequest, db: Session = Depends(
     return {"issue":issue,"analysis":result.text,"usage_source":result.usage_source}
 
 
+def _github_health_body() -> dict:
+    config = integration_session.snapshot().github
+    return {"provider": "github", "configured": bool(config), "token_configured": bool(config), "storage": "session_only"}
+
+
 @router.get("/integrations/github/health")
-def github_health(): return {"provider":"github","configured":bool(settings.github_token)}
+def github_health():
+    return _github_health_body()
+
+
+@router.put("/integrations/github/session")
+async def configure_github_session(request: Request):
+    payload = await _session_payload(request, GitHubSessionUpdate)
+    integration_session.set_github(GitHubSessionConfig(token=payload.token.get_secret_value()))
+    return _github_health_body()
+
+
+@router.delete("/integrations/github/session", status_code=204)
+def clear_github_session():
+    integration_session.clear_github()
+    return Response(status_code=204)
+
+
+def _gitlab_health_body() -> dict:
+    config = integration_session.snapshot().gitlab
+    return {
+        "provider": "gitlab",
+        "configured": bool(config),
+        "token_configured": bool(config),
+        "base_url": config.base_url if config else None,
+        "storage": "session_only",
+    }
 
 
 @router.get("/integrations/gitlab/health")
 def gitlab_health():
-    return {
-        "provider": "gitlab",
-        "configured": bool(settings.gitlab_token),
-        "token_configured": bool(settings.gitlab_token),
-        "base_url": settings.gitlab_base_url,
-    }
+    return _gitlab_health_body()
+
+
+@router.put("/integrations/gitlab/session")
+async def configure_gitlab_session(request: Request):
+    payload = await _session_payload(request, GitLabSessionUpdate)
+    integration_session.set_gitlab(GitLabSessionConfig(base_url=payload.base_url, token=payload.token.get_secret_value()))
+    return _gitlab_health_body()
+
+
+@router.delete("/integrations/gitlab/session", status_code=204)
+def clear_gitlab_session():
+    integration_session.clear_gitlab()
+    return Response(status_code=204)
 
 
 @router.post("/integrations/merge-requests/review")
 async def review_merge_request(payload: MergeRequestReviewRequest, db: Session = Depends(get_db)):
-    client=MergeRequestClient()
+    session = integration_session.snapshot()
+    client = MergeRequestClient(github_session=session.github, gitlab_session=session.gitlab)
     try:
         mr=await (client.github_pr(payload.repository,payload.number) if payload.provider_type=="github" else client.gitlab_mr(payload.repository,payload.number))
     except ReviewConfigurationError as exc:

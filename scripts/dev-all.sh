@@ -41,8 +41,7 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 curl -fsS http://127.0.0.1:8765/api/v1/health >/dev/null
-GITLAB_STATUS="$(python -c 'import json, urllib.request; print("yes" if json.load(urllib.request.urlopen("http://127.0.0.1:8765/api/v1/integrations/gitlab/health"))["configured"] else "no")')"
-printf 'GitLab token configured: %s\n' "$GITLAB_STATUS"
+printf '%s\n' 'Configure Jira, GitHub, and GitLab from Settings → Integrations after the desktop app opens.'
 
 cd "$ROOT/apps/desktop"
 npm install

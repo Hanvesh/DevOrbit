@@ -17,14 +17,14 @@
 
 ## Configuration needed
 
-- Jira: Jira Cloud base URL, account email and API token.
-- GitHub PR review: GitHub token with repository pull-request read access.
-- GitLab MR review: GitLab token with project merge-request read access.
+- Jira: configure the Jira Cloud base URL, board URL, account email and API token in Settings → Integrations for the active session.
+- GitHub PR review: configure a GitHub token with repository pull-request read access in Settings → Integrations.
+- GitLab MR review: configure the GitLab instance root and a token with project merge-request read access in Settings → Integrations.
 - Login-backed AI: Codex CLI or Cursor Agent CLI installed and authenticated locally. DevOrbit records one request per generation because these CLIs do not expose provider token telemetry.
 - Paid AI gateway (optional): OpenAI-compatible API key and a separately configured provider allowance. A ChatGPT subscription is not an OpenAI API allowance.
 - Local AI (optional): Ollama running with the configured model pulled.
 
-Secrets are read from backend environment configuration and are not stored in the application database. Use an OS keychain before distributing a production build.
+Integration credentials use a session-only backend store and are not persisted to `.env`, SQLite, logs, or API responses. They clear when the backend process stops. An OS keychain integration remains the recommended path before distributing a production build.
 
 ## Boundaries / not yet implemented
 

@@ -11,10 +11,10 @@ const PROJECT_PAGE_SIZE = 12;
 type Project = { id: string; name: string; path: string };
 type Budget = { provider: string; unit: string; cap_units: number; used_units: number; reserved_units: number; available_units: number; usage_percent_of_provider_allowance: number; cap_percentage?: number };
 type ViewId = 'dashboard' | 'projects' | 'jira' | 'implementation' | 'reviews' | 'database' | 'testing' | 'budget' | 'settings';
-type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null; email_configured: boolean; api_token_configured: boolean };
+type JiraHealth = { configured: boolean; base_url: string | null; board_url: string | null; email_configured: boolean; api_token_configured: boolean; storage?: string };
+type IntegrationHealth = { configured: boolean; token_configured?: boolean; base_url?: string | null; storage?: string };
 type ProjectGroup = { folder: string; projects: Project[] };
 type RemoteMetadata = { provider_type: 'github' | 'gitlab' | null; repository: string | null };
-type IntegrationHealth = { configured: boolean; base_url?: string };
 type ActionPhase = 'running' | 'succeeded' | 'failed';
 type ActionEvent = { id: string; action: string; context: string; phase: ActionPhase; startedAt: number; finishedAt?: number; summary?: string };
 
@@ -75,6 +75,16 @@ export default function App() {
   const [jiraKey, setJiraKey] = useState('');
   const [jiraHealth, setJiraHealth] = useState<JiraHealth | null>(null);
   const [jiraStatus, setJiraStatus] = useState('Not checked');
+  const [jiraBaseUrl, setJiraBaseUrl] = useState('');
+  const [jiraBoardUrl, setJiraBoardUrl] = useState('');
+  const [jiraEmail, setJiraEmail] = useState('');
+  const [jiraApiToken, setJiraApiToken] = useState('');
+  const [githubToken, setGithubToken] = useState('');
+  const [githubIntegrationHealth, setGithubIntegrationHealth] = useState<IntegrationHealth | null>(null);
+  const [gitlabBaseUrl, setGitlabBaseUrl] = useState('');
+  const [gitlabToken, setGitlabToken] = useState('');
+  const [gitlabIntegrationHealth, setGitlabIntegrationHealth] = useState<IntegrationHealth | null>(null);
+  const [integrationMessage, setIntegrationMessage] = useState('');
   const [mrProvider, setMrProvider] = useState<'github' | 'gitlab'>('github');
   const [mrRepository, setMrRepository] = useState('');
   const [mrNumber, setMrNumber] = useState('');
@@ -156,6 +166,8 @@ export default function App() {
       const data = await response.json() as JiraHealth;
       if (!response.ok) throw new Error('Jira health check failed');
       setJiraHealth(data);
+      setJiraBaseUrl((current) => current || data.base_url || '');
+      setJiraBoardUrl((current) => current || data.board_url || '');
       const missing = [!data.email_configured && 'email', !data.api_token_configured && 'API token'].filter(Boolean);
       setJiraStatus(data.configured ? 'Connected' : `Board visible · missing Jira ${missing.join(' and ')}`);
       completeAction(actionId, 'succeeded', data.configured ? 'Jira credentials are configured.' : `Board is visible; missing ${missing.join(' and ')}.`);
@@ -172,9 +184,81 @@ export default function App() {
       const data = await response.json() as IntegrationHealth;
       if (!response.ok) throw new Error('Integration health check failed');
       setReviewHealth(data);
+      if (provider === 'github') setGithubIntegrationHealth(data);
+      else { setGitlabIntegrationHealth(data); setGitlabBaseUrl((current) => current || data.base_url || ''); }
     } catch {
       setReviewHealth(null);
     }
+  }
+
+  async function refreshIntegrationSettings() {
+    await Promise.all([refreshJiraHealth(), refreshReviewHealth('github'), refreshReviewHealth('gitlab')]);
+  }
+
+  async function saveIntegration(endpoint: string, body: unknown, action: string) {
+    const actionId = beginAction(action, `PUT /api/v1${endpoint}`);
+    setIntegrationMessage('Saving session-only configuration…');
+    try {
+      const response = await fetch(`${API}/api/v1${endpoint}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? 'Unable to save integration configuration');
+      completeAction(actionId, 'succeeded', 'Session-only configuration is active and will clear when the backend stops.');
+      setIntegrationMessage('Session-only configuration saved. It will clear when DevOrbit stops.');
+      return data;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Unable to save integration configuration';
+      completeAction(actionId, 'failed', detail);
+      setIntegrationMessage(detail);
+      return null;
+    }
+  }
+
+  async function clearIntegration(endpoint: string, action: string) {
+    const actionId = beginAction(action, `DELETE /api/v1${endpoint}`);
+    try {
+      const response = await fetch(`${API}/api/v1${endpoint}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error('Unable to clear integration configuration');
+      completeAction(actionId, 'succeeded', 'Session-only configuration cleared.');
+      setIntegrationMessage('Session-only configuration cleared.');
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Unable to clear integration configuration';
+      completeAction(actionId, 'failed', detail);
+      setIntegrationMessage(detail);
+      return false;
+    }
+  }
+
+  async function saveJiraSession(event: React.FormEvent) {
+    event.preventDefault();
+    const health = await saveIntegration('/integrations/jira/session', { base_url: jiraBaseUrl, board_url: jiraBoardUrl || null, email: jiraEmail, api_token: jiraApiToken }, 'Configure Jira session');
+    if (health) {
+      setJiraHealth(health as JiraHealth); setJiraApiToken(''); await refreshJiraHealth();
+    }
+  }
+
+  async function saveGitHubSession(event: React.FormEvent) {
+    event.preventDefault();
+    const health = await saveIntegration('/integrations/github/session', { token: githubToken }, 'Configure GitHub session');
+    if (health) { setGithubIntegrationHealth(health as IntegrationHealth); setGithubToken(''); await refreshReviewHealth('github'); }
+  }
+
+  async function saveGitLabSession(event: React.FormEvent) {
+    event.preventDefault();
+    const health = await saveIntegration('/integrations/gitlab/session', { base_url: gitlabBaseUrl, token: gitlabToken }, 'Configure GitLab session');
+    if (health) { setGitlabIntegrationHealth(health as IntegrationHealth); setGitlabToken(''); await refreshReviewHealth('gitlab'); }
+  }
+
+  async function clearJiraSession() {
+    if (await clearIntegration('/integrations/jira/session', 'Clear Jira session')) { setJiraEmail(''); setJiraApiToken(''); await refreshJiraHealth(); }
+  }
+
+  async function clearGitHubSession() {
+    if (await clearIntegration('/integrations/github/session', 'Clear GitHub session')) { setGithubToken(''); await refreshReviewHealth('github'); }
+  }
+
+  async function clearGitLabSession() {
+    if (await clearIntegration('/integrations/gitlab/session', 'Clear GitLab session')) { setGitlabToken(''); await refreshReviewHealth('gitlab'); }
   }
 
   async function selectProjectForWorkflow(projectId: string) {
@@ -224,6 +308,7 @@ export default function App() {
   useEffect(() => { void refresh(); }, []);
   useEffect(() => { if (activeView === 'jira') void refreshJiraHealth(); }, [activeView]);
   useEffect(() => { if (activeView === 'reviews') void refreshReviewHealth(); }, [activeView]);
+  useEffect(() => { if (activeView === 'settings') void refreshIntegrationSettings(); }, [activeView]);
   useEffect(() => { setProjectPage(1); }, [projectSearch]);
   useEffect(() => { if (selectedProject && !matchingProjects.some((project) => project.id === selectedProject)) setSelectedProject(''); }, [matchingProjects, selectedProject]);
   useEffect(() => { setProjectPage((current) => Math.min(current, totalPages)); }, [totalPages]);
@@ -391,7 +476,7 @@ export default function App() {
     return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Jira Intelligence</h2><p>Open the team board and explain accessible Jira issues.</p></div><TicketCheck size={20}/></div>
       <div className="integration-status"><div><strong>Jira connection</strong><p>{jiraStatus}</p>{jiraHealth?.base_url && <small>{jiraHealth.base_url}</small>}</div><button className="secondary" onClick={() => void refreshJiraHealth()}>Refresh Jira status</button></div>
       {jiraHealth?.board_url ? <a className="primary external-link" href={jiraHealth.board_url} target="_blank" rel="noreferrer noopener">Open LPM board <ExternalLink size={15}/></a> : <p className="notice">No safe Jira board URL is configured by the backend.</p>}
-      <div className="provider-form"><label>Issue key<input value={jiraKey} onChange={(event) => setJiraKey(event.target.value)} placeholder="LPM-123"/></label>{!jiraHealth?.configured && <p className="configuration-warning">Issue lookup is disabled until {jiraMissingSettings.join(' and ') || 'Jira credentials'} is configured in backend/.env.</p>}<button className="secondary" disabled={engineeringBusy || !jiraKey.trim() || !jiraHealth?.configured} onClick={() => void runEngineering('/integrations/jira/issues/explain', { issue_key: jiraKey, provider: aiProvider, task_id: `jira-${jiraKey}` }, 'Explaining Jira issue')}>Explain Jira issue</button></div>
+      <div className="provider-form"><label>Issue key<input value={jiraKey} onChange={(event) => setJiraKey(event.target.value)} placeholder="LPM-123"/></label>{!jiraHealth?.configured && <p className="configuration-warning">Issue lookup is disabled until {jiraMissingSettings.join(' and ') || 'Jira credentials'} is configured in Settings → Integrations for this session.</p>}<button className="secondary" disabled={engineeringBusy || !jiraKey.trim() || !jiraHealth?.configured} onClick={() => void runEngineering('/integrations/jira/issues/explain', { issue_key: jiraKey, provider: aiProvider, task_id: `jira-${jiraKey}` }, 'Explaining Jira issue')}>Explain Jira issue</button></div>
       {providerSelector}{output}
     </section></section>;
   }
@@ -399,7 +484,7 @@ export default function App() {
   function renderReviews() {
     const repositoryIssue = reviewRepositoryIssue();
     return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Code Review & MRs</h2><p>Select a registered project to prefill its supported Git remote, or enter a canonical repository path.</p></div><GitPullRequest size={20}/></div>{providerSelector}
-      <div className="review-status"><strong>{mrProvider === 'github' ? 'GitHub PR' : 'GitLab MR'} integration</strong><span className={reviewHealth?.configured ? 'configured' : 'unconfigured'}>{reviewHealth?.configured ? 'Configured' : `Set DEVORBIT_${mrProvider === 'github' ? 'GITHUB_TOKEN' : 'GITLAB_TOKEN'} to enable remote review`}</span></div>
+      <div className="review-status"><strong>{mrProvider === 'github' ? 'GitHub PR' : 'GitLab MR'} integration</strong><span className={reviewHealth?.configured ? 'configured' : 'unconfigured'}>{reviewHealth?.configured ? 'Configured for this session' : 'Configure this integration in Settings → Integrations'}</span></div>
       <div className="provider-form"><label>Repository type<select value={mrProvider} onChange={(event) => changeReviewProvider(event.target.value as 'github' | 'gitlab')}><option value="github">GitHub PR</option><option value="gitlab">GitLab MR</option></select></label><label>Repository<input value={mrRepository} onChange={(event) => setMrRepository(event.target.value)} placeholder={mrProvider === 'github' ? 'owner/repository or https://github.com/owner/repository' : 'group/project or your configured GitLab URL'}/></label><label>PR / MR number<input value={mrNumber} onChange={(event) => setMrNumber(event.target.value)} type="number" min="1"/></label>{reviewProjectHint && <p className="review-hint">{reviewProjectHint}</p>}{repositoryIssue && <p className="review-error">{repositoryIssue}</p>}<button className="secondary" disabled={engineeringBusy || !mrRepository.trim() || !mrNumber || Boolean(repositoryIssue)} onClick={() => void runEngineering('/integrations/merge-requests/review', { provider_type: mrProvider, repository: mrRepository, number: Number(mrNumber), provider: aiProvider, task_id: `${mrProvider}-${mrNumber}` }, 'Reviewing merge request')}>Review changes</button></div>{output}
     </section></section>;
   }
@@ -435,7 +520,7 @@ export default function App() {
     if (activeView === 'testing') return renderTesting();
     if (activeView === 'budget') return renderBudget();
     if (activeView === 'implementation') return <section className="panel planned-view"><GitBranch size={34}/><h2>Implementation Engine</h2><p>This module is planned. DevOrbit currently supports repository analysis, reviews, testing and read-only database assistance without automatic implementation changes.</p><button className="secondary" onClick={() => selectView('testing')}>Open Testing Assistant</button></section>;
-    if (activeView === 'settings') return <section className="panel planned-view"><Settings size={34}/><h2>Workspace settings</h2><p>Integration credentials remain backend-only. Use the provider and Jira views to check configured connection status.</p><button className="secondary" onClick={() => selectView('budget')}>Open AI Budget Guard</button></section>;
+    if (activeView === 'settings') return <section className="view-stack"><section className="panel"><div className="panel-heading"><div><h2>Integrations</h2><p>Session-only credentials stay in local process memory and clear when the backend stops.</p></div><Settings size={20}/></div><p className="notice">DevOrbit never writes these values to `.env`, SQLite, logs, or Git. Existing requests may finish with their current snapshot if credentials are cleared while they are in progress.</p>{integrationMessage && <p className="message">{integrationMessage}</p>}</section><section className="content-grid"><div className="panel"><div className="panel-heading"><div><h3>Jira Cloud</h3><p>{jiraHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveJiraSession}><label>Jira base URL<input type="url" value={jiraBaseUrl} onChange={(event) => setJiraBaseUrl(event.target.value)} placeholder="https://your-domain.atlassian.net" autoComplete="off" required/></label><label>Board URL (optional)<input type="url" value={jiraBoardUrl} onChange={(event) => setJiraBoardUrl(event.target.value)} placeholder="https://your-domain.atlassian.net/jira/software/projects/KEY/boards/1" autoComplete="off"/></label><label>Account email<input type="email" value={jiraEmail} onChange={(event) => setJiraEmail(event.target.value)} autoComplete="off" required/></label><label>API token<input type="password" value={jiraApiToken} onChange={(event) => setJiraApiToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save Jira session</button><button className="secondary" type="button" onClick={() => void clearJiraSession()}>Clear Jira session</button></form></div><div className="panel"><div className="panel-heading"><div><h3>GitLab</h3><p>{gitlabIntegrationHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveGitLabSession}><label>GitLab instance URL<input type="url" value={gitlabBaseUrl} onChange={(event) => setGitlabBaseUrl(event.target.value)} placeholder="https://gitlab.example.com" autoComplete="off" required/></label><label>Personal access token<input type="password" value={gitlabToken} onChange={(event) => setGitlabToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save GitLab session</button><button className="secondary" type="button" onClick={() => void clearGitLabSession()}>Clear GitLab session</button></form></div><div className="panel"><div className="panel-heading"><div><h3>GitHub</h3><p>{githubIntegrationHealth?.configured ? 'Configured for this session' : 'Not configured'}</p></div></div><form className="provider-form" onSubmit={saveGitHubSession}><label>Personal access token<input type="password" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} autoComplete="off" required/></label><button className="primary" type="submit">Save GitHub session</button><button className="secondary" type="button" onClick={() => void clearGitHubSession()}>Clear GitHub session</button></form></div></section></section>;
     return <section className="view-stack"><section className="welcome"><div><span className="eyebrow light">YOUR ENGINEERING COMMAND CENTER</span><h2>Build smarter. Ship confidently.</h2><p>Manage repositories, understand work and keep AI usage within your monthly budget.</p></div><div className="welcome-icon"><Bot size={54}/></div></section><section className="stats"><button className="stat-card stat-link" onClick={() => selectView('projects')}><div className="stat-icon blue"><FolderGit2/></div><span>Registered projects</span><strong>{projects.length}</strong><small>Browse repositories</small></button><button className="stat-card stat-link" onClick={() => selectView('budget')}><div className="stat-icon purple"><Activity/></div><span>AI providers tracked</span><strong>{budgets.length}</strong><small>Configure allowances</small></button><button className="stat-card stat-link" onClick={() => selectView('budget')}><div className="stat-icon green"><ShieldCheck/></div><span>DevOrbit usage cap</span><strong>{capPercentage}%</strong><small>Open budget guard</small></button></section>{projects.length === 0 && <section className="panel dashboard-empty"><FolderGit2 size={24}/><div><strong>No repositories yet</strong><p>Register or browse repositories from the Projects & Repositories workspace.</p></div><button className="secondary" onClick={() => selectView('projects')}>Open projects</button></section>}<section className="panel"><div className="panel-heading"><div><h3>Workspace shortcuts</h3><p>Choose a workflow to continue.</p></div></div><div className="module-grid">{NAV_ITEMS.filter((item) => item.id !== 'dashboard').map(({ id, label, Icon, badge }) => <button className="module-tile module-button" key={id} onClick={() => selectView(id)}><Icon size={20}/><strong>{label}</strong><small>{badge ?? 'Open workspace'}</small></button>)}</div></section></section>;
   }
 
