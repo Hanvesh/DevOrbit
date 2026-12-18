@@ -250,8 +250,10 @@ async def _run_ai(db, kind: str, module: str, task_id: str, prompt: str, system:
             task_id=task_id, prompt=prompt, system=system)
     except BudgetExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"{kind.title()} AI request failed: {exc}") from exc
 
 
 def _project_or_404(project_id: str, db: Session):
